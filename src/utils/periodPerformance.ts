@@ -7,21 +7,28 @@ import type { AggregatedAsset } from '../types';
 export { makePriceAt };
 
 /** Periodi come nella schermata Performance di Scalable ("1G" usa la variazione di oggi già calcolata). */
-export type PeriodKey = '1S' | '1M' | '6M' | 'YTD' | '1A';
+export type ScalablePeriodKey = '1S' | '1M' | 'YTD' | '1A' | 'MAX';
+export type PeriodKey = ScalablePeriodKey | '6M' | 'ALL';
 
-export const PERIODS: { key: PeriodKey; label: string; spoken: string }[] = [
+export const PERIODS: { key: ScalablePeriodKey; label: string; spoken: string }[] = [
   { key: '1S', label: '1S', spoken: 'ultima settimana' },
   { key: '1M', label: '1M', spoken: 'ultimo mese' },
-  { key: '6M', label: '6M', spoken: 'ultimi sei mesi' },
-  { key: 'YTD', label: 'Da inizio anno', spoken: 'da inizio anno' },
+  { key: 'YTD', label: 'YTD', spoken: 'da inizio anno' },
   { key: '1A', label: '1A', spoken: 'ultimo anno' },
+  { key: 'MAX', label: 'MAX', spoken: "dall'inizio" },
 ];
 
 const dateKey = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+const shiftDateKey = (dateStr: string, deltaDays: number) => {
+  const d = new Date(`${dateStr.slice(0, 10)}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+};
+
 /** Giorno di riferimento iniziale: il valore di partenza è quello alla chiusura di quel giorno. */
-export const periodStart = (key: PeriodKey, today = new Date()): string => {
+export const periodStart = (key: PeriodKey, today = new Date(), firstTransactionDate?: string): string => {
   const d = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   switch (key) {
     case '1S': d.setDate(d.getDate() - 7); break;
@@ -29,6 +36,8 @@ export const periodStart = (key: PeriodKey, today = new Date()): string => {
     case '6M': d.setMonth(d.getMonth() - 6); break;
     case 'YTD': return `${today.getFullYear() - 1}-12-31`;
     case '1A': d.setFullYear(d.getFullYear() - 1); break;
+    case 'MAX':
+    case 'ALL': return shiftDateKey(firstTransactionDate || dateKey(d), -1);
   }
   return dateKey(d);
 };

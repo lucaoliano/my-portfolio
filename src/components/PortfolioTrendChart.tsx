@@ -6,12 +6,15 @@ import { ThemeColors } from '../theme/colors';
 import { formatDate, formatNumber, formatSignedCurrency } from '../utils/formatters';
 import { HistoryPoint } from '../hooks/usePortfolioHistory';
 
-type Range = '7G' | '1M' | '1A' | 'Tutto';
-const RANGES: { key: Range; days: number | null; label: string; spoken: string }[] = [
-  { key: '7G', days: 7, label: '7 giorni fa', spoken: 'Ultimi 7 giorni' },
-  { key: '1M', days: 30, label: 'un mese fa', spoken: 'Ultimo mese' },
-  { key: '1A', days: 365, label: 'un anno fa', spoken: 'Ultimo anno' },
-  { key: 'Tutto', days: null, label: "l'inizio dello storico", spoken: 'Tutto lo storico' },
+export type TimeframeKey = '1G' | '1S' | '1M' | 'YTD' | '1A' | 'MAX';
+
+const RANGES: { key: TimeframeKey; label: string; spoken: string }[] = [
+  { key: '1G', label: 'oggi', spoken: 'Oggi' },
+  { key: '1S', label: '7 giorni fa', spoken: 'Ultima settimana' },
+  { key: '1M', label: 'un mese fa', spoken: 'Ultimo mese' },
+  { key: 'YTD', label: 'inizio anno', spoken: 'Da inizio anno' },
+  { key: '1A', label: 'un anno fa', spoken: 'Ultimo anno' },
+  { key: 'MAX', label: "l'inizio dello storico", spoken: "Dall'inizio dell'investimento" },
 ];
 
 const CHART_HEIGHT = 64;
@@ -26,6 +29,12 @@ interface PortfolioTrendChartProps {
   points: HistoryPoint[];
   /** Valori di adesso: l'ultimo punto è quello live, non la fotografia salvata */
   live: LiveHistoryPoint | null;
+  range: TimeframeKey;
+  onChangeRange: (range: TimeframeKey) => void;
+  /** Variazione giornaliera in euro per la vista 1G */
+  dailyChange?: number | null;
+  hasDailyData?: boolean;
+  dailyLabel?: string;
 }
 
 const dateKey = (d: Date) =>
@@ -37,14 +46,34 @@ const daysAgoKey = (days: number) => {
   return dateKey(d);
 };
 
+const ytdStartKey = () => `${new Date().getFullYear() - 1}-12-31`;
+
+const rangeFromDate = (key: TimeframeKey): string | null => {
+  switch (key) {
+    case '1G': return daysAgoKey(1);
+    case '1S': return daysAgoKey(7);
+    case '1M': return daysAgoKey(30);
+    case 'YTD': return ytdStartKey();
+    case '1A': return daysAgoKey(365);
+    case 'MAX': return null;
+  }
+};
+
 /**
  * Andamento del guadagno (valore meno capitale versato): i versamenti del PAC non sembrano rendimento,
  * quindi verde e rosso tornano a voler dire guadagno e perdita, come nel resto dell'app.
  */
-export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({ points, live }) => {
+export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({
+  points,
+  live,
+  range,
+  onChangeRange,
+  dailyChange = null,
+  hasDailyData = false,
+  dailyLabel = 'Oggi',
+}) => {
   const { colors } = useAppTheme();
   const styles = getStyles(colors);
-  const [range, setRange] = useState<Range>('1M');
   const [width, setWidth] = useState(0);
 
   // Il punto di oggi viene dai numeri live
@@ -61,20 +90,20 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({ points
     return todayPoint ? [...mapped, todayPoint] : mapped;
   }, [points, live]);
 
-  // Un periodo più lungo dello storico disponibile disegnerebbe lo stesso grafico di quello prima: lo spegniamo
-  const oldest = allPoints[0]?.date;
-  const isRangeAvailable = (r: typeof RANGES[number], index: number) => {
-    if (!oldest || r.days === null || index === 0) return true;
-    const previous = RANGES[index - 1].days!;
-    return oldest < daysAgoKey(previous);
-  };
-  const activeRange = RANGES.find((r, i) => r.key === range && isRangeAvailable(r, i)) ? range : '7G';
-
   const series = useMemo(() => {
-    const selected = RANGES.find(r => r.key === activeRange)!;
-    const from = selected.days ? daysAgoKey(selected.days) : null;
+    if (range === '1G') {
+      if (live && hasDailyData && dailyChange !== null) {
+        const todayGain = live.invested - live.costBasis;
+        return [
+          { date: daysAgoKey(1), gain: todayGain - dailyChange, costBasis: live.costBasis, complete: true, backfilled: false },
+          { date: dateKey(new Date()), gain: todayGain, costBasis: live.costBasis, complete: true, backfilled: false },
+        ];
+      }
+      return allPoints.length >= 2 ? allPoints.slice(-2) : [];
+    }
+    const from = rangeFromDate(range);
     return allPoints.filter(p => !from || p.date >= from);
-  }, [allPoints, activeRange]);
+  }, [allPoints, range, live, hasDailyData, dailyChange]);
 
   const onLayout = (e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width);
 
@@ -82,7 +111,7 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({ points
   const last = series[series.length - 1];
   const delta = first && last ? last.gain - first.gain : 0;
   const tone = delta >= 0 ? colors.positive : colors.negative;
-  const rangeLabel = RANGES.find(r => r.key === activeRange)!.label;
+  const rangeLabel = RANGES.find(r => r.key === range)!.label;
   const hasIncomplete = series.some(p => !p.complete);
   const hasBackfill = series.some(p => p.backfilled);
 
@@ -113,28 +142,6 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({ points
 
   return (
     <View style={styles.container}>
-      <View style={styles.rangeRow} accessibilityRole="tablist" aria-label="Periodo del grafico">
-        {RANGES.map((r, index) => {
-          const available = isRangeAvailable(r, index);
-          const selected = activeRange === r.key;
-          return (
-            <TouchableOpacity
-              key={r.key}
-              onPress={() => setRange(r.key)}
-              disabled={!available}
-              style={[styles.rangeButton, selected && styles.rangeButtonActive, !available && styles.rangeButtonDisabled]}
-              accessibilityRole="tab"
-              aria-selected={selected}
-              aria-disabled={!available}
-              accessibilityLabel={available ? r.spoken : `${r.spoken}: storico non ancora sufficiente`}
-              hitSlop={{ top: 8, bottom: 8, left: 3, right: 3 }}
-            >
-              <Text style={[styles.rangeText, selected && styles.rangeTextActive]}>{r.key}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-
       <View style={styles.chart} onLayout={onLayout}>
         {chart ? (
           // Decorativo per gli screen reader (anche sul web): il dato è nella didascalia
@@ -149,9 +156,11 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({ points
           </View>
         ) : (
           <Text style={styles.empty}>
-            {allPoints.length === 0
-              ? "L'andamento del guadagno si costruisce da oggi: ogni giorno in cui apri l'app aggiunge un punto."
-              : 'Serve almeno un altro giorno di storico per disegnare il grafico.'}
+            {range === '1G'
+              ? 'Variazione giornaliera non ancora disponibile per questo portafoglio.'
+              : allPoints.length === 0
+                ? "L'andamento del guadagno si costruisce da oggi: ogni giorno in cui apri l'app aggiunge un punto."
+                : 'Serve almeno un altro giorno di storico per disegnare il grafico.'}
           </Text>
         )}
       </View>
@@ -159,54 +168,72 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({ points
       {chart && (
         <Text
           style={styles.caption}
-          accessibilityLabel={`Guadagno ${delta >= 0 ? 'aumentato' : 'diminuito'} di ${formatNumber(Math.abs(delta))} euro rispetto a ${activeRange === 'Tutto' ? formatDate(first.date) : rangeLabel}, versamenti esclusi`}
+          accessibilityLabel={
+            range === '1G'
+              ? `${dailyLabel}: ${formatSignedCurrency(delta)}`
+              : `Guadagno ${delta >= 0 ? 'aumentato' : 'diminuito'} di ${formatNumber(Math.abs(delta))} euro ${range === 'MAX' ? `dall'inizio (${formatDate(first.date)})` : `rispetto a ${rangeLabel}`}, versamenti esclusi`
+          }
         >
           <Text style={{ color: tone, fontWeight: '700' }}>{formatSignedCurrency(delta)}</Text>
-          {activeRange === 'Tutto' && Math.abs(first.gain) >= 1
-            // Lo storico non parte dal primo acquisto: il guadagno di quel giorno spiega la differenza col totale
-            ? ` dal ${formatDate(first.date)}, primo giorno dello storico, quando il guadagno era già di ${formatSignedCurrency(first.gain)}`
-            : ` di guadagno rispetto ${activeRange === 'Tutto' ? `al ${formatDate(first.date)}` : `a ${rangeLabel}`}`}
-          {' · versamenti esclusi'}
-          {hasBackfill ? ' · giorni passati ricostruiti dai prezzi di chiusura' : ''}
-          {hasIncomplete ? ' · alcuni giorni con dati incompleti' : ''}
+          {range === '1G'
+            ? ` · ${dailyLabel.toLowerCase()}`
+            : range === 'MAX' && Math.abs(first.gain) >= 1
+              // Lo storico non parte dal primo acquisto: il guadagno di quel giorno spiega la differenza col totale
+              ? ` dal ${formatDate(first.date)}, primo giorno dello storico, quando il guadagno era già di ${formatSignedCurrency(first.gain)}`
+              : range === 'MAX'
+                ? ` di guadagno dall'inizio (${formatDate(first.date)})`
+                : ` di guadagno rispetto a ${rangeLabel}`}
+          {range !== '1G' ? ' · versamenti esclusi' : ''}
+          {range !== '1G' && hasBackfill ? ' · giorni passati ricostruiti dai prezzi di chiusura' : ''}
+          {range !== '1G' && hasIncomplete ? ' · alcuni giorni con dati incompleti' : ''}
         </Text>
       )}
+
+      <View style={styles.rangeRow} accessibilityRole="tablist" aria-label="Intervallo grafico e rendimenti">
+        {RANGES.map(r => {
+          const selected = range === r.key;
+          return (
+            <TouchableOpacity
+              key={r.key}
+              onPress={() => onChangeRange(r.key)}
+              style={[styles.rangeButton, selected && { backgroundColor: colors.text }]}
+              accessibilityRole="tab"
+              aria-selected={selected}
+              accessibilityLabel={r.key}
+              hitSlop={{ top: 8, bottom: 8, left: 2, right: 2 }}
+            >
+              <Text style={[styles.rangeText, selected && { color: colors.background }]}>{r.key}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
     </View>
   );
 };
 
 const getStyles = (colors: ThemeColors) => StyleSheet.create({
   container: {
-    marginTop: 16,
+    marginTop: 14,
   },
   rangeRow: {
     flexDirection: 'row',
-    gap: 6,
-    marginBottom: 8,
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 12,
   },
   rangeButton: {
     minHeight: 28,
-    minWidth: 40,
+    minWidth: 44,
     alignItems: 'center',
-    paddingHorizontal: 10,
+    paddingHorizontal: 12,
     justifyContent: 'center',
     borderRadius: 14,
   },
-  rangeButtonActive: {
-    backgroundColor: colors.inputBackground,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  rangeButtonDisabled: {
-    opacity: 0.4,
-  },
   rangeText: {
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '700',
     color: colors.textSecondary,
-  },
-  rangeTextActive: {
-    color: colors.text,
   },
   chart: {
     height: CHART_HEIGHT,

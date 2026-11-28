@@ -69,9 +69,9 @@ test.describe('Dashboard Interactions and Views E2E Tests', () => {
     await expect(page.getByText(/Bilancio totale|Panoramica/i).first()).toBeVisible({ timeout: 15000 });
   });
 
-  test('Navigazione periodi di rendimento: Oggi, 1S, 1M, 6M, 1A, YTD, Totale, Annuo', async ({ page }) => {
-    // 1. Verifica che i selettori di periodo siano visibili
-    const tabs = ['Oggi', '1S', '1M', '6M', '1A', 'Da inizio anno', 'Totale', 'Annuo'];
+  test('Navigazione intervalli unificati: 1G, 1S, 1M, YTD, 1A, MAX', async ({ page }) => {
+    // 1. Verifica che i selettori di intervallo unificati siano visibili
+    const tabs = ['1G', '1S', '1M', 'YTD', '1A', 'MAX'];
     for (const tab of tabs) {
       const tabElement = page.getByRole('tab', { name: tab });
       if (await tabElement.isVisible()) {

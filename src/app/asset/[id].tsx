@@ -231,10 +231,13 @@ export const AssetDetailsScreen = () => {
     liveQuote?.regularMarketPrice ??
     (initialCurrentPrice > 0 ? initialCurrentPrice : averagePrice);
   // regularMarketChange è per singola quota, mentre il parametro dalla dashboard è già sul totale della posizione
-  const numericDailyChange = liveQuote?.regularMarketChange !== undefined
-    ? liveQuote.regularMarketChange * totalQuantity
+  const hasQuoteDailyChange = liveQuote?.regularMarketChange !== undefined && (liveQuote?.source !== 'scalable' || liveQuote.regularMarketChangePercent !== 0);
+  const numericDailyChange = hasQuoteDailyChange
+    ? liveQuote!.regularMarketChange * totalQuantity
     : initialDailyChange;
-  const numericDailyChangePercent = liveQuote?.regularMarketChangePercent ?? initialDailyChangePercent;
+  const numericDailyChangePercent = hasQuoteDailyChange
+    ? liveQuote!.regularMarketChangePercent
+    : initialDailyChangePercent;
 
   const currentValue = totalQuantity * numericCurrentPrice;
   const profitOrLoss = currentValue - totalInvested;
@@ -344,6 +347,7 @@ export const AssetDetailsScreen = () => {
           currencySymbol={currencySymbol}
           averagePrice={totalQuantity > 0 && averagePrice > 0 ? averagePrice : null}
           purchaseDates={transactions.filter(t => (t.type || 'BUY') === 'BUY').map(t => t.date.slice(0, 10))}
+          dailyChangePercent={hasRealPrice ? numericDailyChangePercent : null}
         />
       )}
 

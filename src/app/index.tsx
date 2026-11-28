@@ -23,13 +23,13 @@ import { Coverage, GroupedPortfolio } from '../types';
 
 import { usePortfolioOverview } from '../hooks/usePortfolioOverview';
 import { usePortfolioHistory, HistorySnapshot } from '../hooks/usePortfolioHistory';
-import { PortfolioTrendChart } from '../components/PortfolioTrendChart';
+import { PortfolioTrendChart, TimeframeKey } from '../components/PortfolioTrendChart';
 import { useScalablePriceAlerts } from '../hooks/useScalablePriceAlerts';
 import { calculateCashYield, interestCapFor } from '../utils/cashInterest';
 import { getTriggeredAlerts, getApproachingAlerts } from '../utils/priceAlerts';
 import { syncScalablePortfolio, saveScalableConfig } from '../services/scalableMcp';
 import { usePeriodSeries } from '../hooks/usePeriodSeries';
-import { PERIODS, PeriodKey, PeriodResult, computePeriodPerformance, nowEurByPriceKey, periodStart } from '../utils/periodPerformance';
+import { PERIODS, ScalablePeriodKey, PeriodResult, computePeriodPerformance, nowEurByPriceKey, periodStart } from '../utils/periodPerformance';
 
 // Oltre questa distanza di scroll il bilancio esce dallo schermo e il titolo della barra lo riprende
 const COMPACT_HEADER_OFFSET = 96;
@@ -56,15 +56,8 @@ const friendlySyncError = (msg: string) => {
   return 'Sincronizzazione non riuscita. I dati mostrati sono quelli dell\'ultima sincronizzazione.';
 };
 
-type RowMetric = 'total' | 'daily' | 'annual' | PeriodKey;
-// Come la schermata Performance di Scalable: dal più breve al più lungo, poi i dati sul costo
-const ROW_METRICS: { key: RowMetric; label: string }[] = [
-  { key: 'daily', label: 'Oggi' },
-  ...PERIODS.map(p => ({ key: p.key as RowMetric, label: p.label })),
-  { key: 'total', label: 'Totale' },
-  { key: 'annual', label: 'Annuo' },
-];
-const isPeriodKey = (m: string): m is PeriodKey => PERIODS.some(p => p.key === m);
+const TIMEFRAMES: TimeframeKey[] = ['1G', '1S', '1M', 'YTD', '1A', 'MAX'];
+const isScalablePeriodKey = (m: string): m is ScalablePeriodKey => PERIODS.some(p => p.key === m);
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -139,13 +132,21 @@ export const PortfolioScreen = () => {
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   // I gruppi con gli stessi titoli di un altro partono chiusi: si aprono solo se l'utente lo chiede
   const [expandedDuplicates, setExpandedDuplicates] = useState<Set<string>>(new Set());
-  const [rowMetric, setRowMetric] = useState<RowMetric>('total');
-  // Rendimento per periodo (TWR): i prezzi storici si scaricano solo quando si sceglie un periodo
-  const activePeriod = isPeriodKey(rowMetric) ? PERIODS.find(p => p.key === rowMetric)! : null;
-  const { series: periodSeries, loading: periodLoading, error: periodError } = usePeriodSeries(transactions, !!activePeriod);
+  const [selectedTimeframe, setSelectedTimeframe] = useState<TimeframeKey>('1G');
+  // Rendimento per periodo (TWR): i prezzi storici si scaricano solo quando si sceglie un periodo diverso da 1G
+  const activePeriod = isScalablePeriodKey(selectedTimeframe) ? PERIODS.find(p => p.key === selectedTimeframe)! : null;
+  const firstTxDate = useMemo(
+    () => (transactions.length > 0 ? transactions.map(t => t.date.slice(0, 10)).sort()[0] : null),
+    [transactions]
+  );
+  const { series: periodSeries, loading: periodLoading, error: periodError } = usePeriodSeries(
+    transactions,
+    !!activePeriod,
+    activePeriod?.key === 'MAX' ? firstTxDate : null
+  );
   const periodResults = useMemo(() => {
     if (!activePeriod || !periodSeries) return null;
-    const start = periodStart(activePeriod.key);
+    const start = periodStart(activePeriod.key, new Date(), firstTxDate ?? undefined);
     const run = (txs: typeof transactions) => computePeriodPerformance(txs, periodSeries, nowEurByKey, start);
     const groups: Record<string, PeriodResult | null> = {};
     const assets: Record<string, PeriodResult | null> = {};
@@ -158,7 +159,7 @@ export const PortfolioScreen = () => {
     Object.entries(byGroup).forEach(([g, txs]) => { groups[g] = run(txs); });
     Object.entries(bySymbol).forEach(([sym, txs]) => { assets[sym] = run(txs); });
     return { portfolio: run(transactions), groups, assets };
-  }, [activePeriod, periodSeries, nowEurByKey, transactions]);
+  }, [activePeriod, periodSeries, nowEurByKey, transactions, firstTxDate]);
   const [compositionGroup, setCompositionGroup] = useState<GroupedPortfolio | null>(null);
   const [menuVisible, setMenuVisible] = useState(false);
   const [showCompactTitle, setShowCompactTitle] = useState(false);
@@ -231,10 +232,10 @@ export const PortfolioScreen = () => {
   useEffect(() => {
     const loadPreferences = async () => {
       try {
-        const [saved, savedExpanded, savedMetric] = await Promise.all([
+        const [saved, savedExpanded, savedTimeframe] = await Promise.all([
           AsyncStorage.getItem('collapsedGroups'),
           AsyncStorage.getItem('expandedDuplicateGroups'),
-          AsyncStorage.getItem('rowMetric'),
+          AsyncStorage.getItem('selectedTimeframe'),
         ]);
         if (saved) {
           const parsed = JSON.parse(saved);
@@ -246,8 +247,8 @@ export const PortfolioScreen = () => {
           const parsed = JSON.parse(savedExpanded);
           if (Array.isArray(parsed)) setExpandedDuplicates(new Set(parsed));
         }
-        if (savedMetric && ROW_METRICS.some(m => m.key === savedMetric)) {
-          setRowMetric(savedMetric as RowMetric);
+        if (savedTimeframe && TIMEFRAMES.includes(savedTimeframe as TimeframeKey)) {
+          setSelectedTimeframe(savedTimeframe as TimeframeKey);
         }
       } catch (e) {
         console.error("Errore nel caricamento delle preferenze:", e);
@@ -256,9 +257,9 @@ export const PortfolioScreen = () => {
     loadPreferences();
   }, []);
 
-  const changeRowMetric = (metric: RowMetric) => {
-    setRowMetric(metric);
-    AsyncStorage.setItem('rowMetric', metric).catch(() => {});
+  const changeTimeframe = (tf: TimeframeKey) => {
+    setSelectedTimeframe(tf);
+    AsyncStorage.setItem('selectedTimeframe', tf).catch(() => {});
   };
 
   const toggleGroup = async (groupName: string, isDuplicate = false) => {
@@ -494,7 +495,7 @@ export const PortfolioScreen = () => {
   const heroLabel = cashExcluded ? `${portfolioPrefix}Valore dei titoli` : `${portfolioPrefix}Bilancio totale`;
   const unreachable = quotesError ? 'servizio prezzi non raggiungibile' : 'cambio non disponibile';
 
-  /** Un solo dato per gruppo, scelto dal selettore Totale / Oggi / Annuo. */
+  /** Un solo dato per gruppo, comandato dall'intervallo selezionato sotto il grafico (1G · 1S · 1M · YTD · 1A · MAX). */
   const renderGroupMetric = (group: GroupedPortfolio) => {
     if (activePeriod) {
       if (!periodResults) {
@@ -513,55 +514,25 @@ export const PortfolioScreen = () => {
         </>
       );
     }
-    if (rowMetric === 'daily') {
-      const { withData, total } = group.dailyCoverage;
-      if (withData === 0) return <Text style={styles.metricMissing}>{dailyLabel} n/d</Text>;
-      return (
-        <>
-          <MetricChip value={group.dailyChange} style={{ alignSelf: 'flex-start' }}>
-            {dailyLabel} {group.dailyEstimated ? '≈ ' : ''}{formatSignedCurrency(group.dailyChange)} ({signedPercent(group.dailyChangePercent)})
-          </MetricChip>
-          {withData < total && <Text style={styles.footnote}>su {withData} di {total} titoli</Text>}
-        </>
-      );
-    }
-    if (rowMetric === 'annual') {
-      if (group.annualizedReturn === undefined || group.annualizedReturn === null) {
-        return <Text style={styles.metricMissing}>Annuo n/d</Text>;
-      }
-      return (
-        <MetricChip value={group.annualizedReturn} style={{ alignSelf: 'flex-start' }}>
-          Annuo {signedPercent(group.annualizedReturn)}{group.isAnnualizedExtrapolated ? '*' : ''}
-        </MetricChip>
-      );
-    }
+    const { withData, total } = group.dailyCoverage;
+    if (withData === 0) return <Text style={styles.metricMissing}>{dailyLabel} n/d</Text>;
     return (
-      <MetricChip value={group.profitOrLoss} style={{ alignSelf: 'flex-start' }}>
-        Totale {formatSignedCurrency(group.profitOrLoss)} ({signedPercent(group.profitOrLossPercent)})
-      </MetricChip>
+      <>
+        <MetricChip value={group.dailyChange} style={{ alignSelf: 'flex-start' }}>
+          {dailyLabel} {group.dailyEstimated ? '≈ ' : ''}{formatSignedCurrency(group.dailyChange)} ({signedPercent(group.dailyChangePercent)})
+        </MetricChip>
+        {withData < total && <Text style={styles.footnote}>su {withData} di {total} titoli</Text>}
+      </>
     );
   };
 
-  // Il selettore sta sulla stessa riga del titolo "Gruppi": si vede subito che comanda le righe sotto
-  const metricSelector = (
+  // Intestazione della sezione Gruppi con l'intervallo attivo a destra (comandato dal selettore unico sotto il grafico)
+  const groupsSectionHeader = (
     <View style={styles.groupsHeader}>
       <Text style={styles.groupsHeading} accessibilityRole="header">Gruppi</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.metricScroll} contentContainerStyle={styles.metricSelector} accessibilityRole="tablist" aria-label="Dato mostrato per gruppi e titoli">
-      {ROW_METRICS.map(m => (
-        <TouchableOpacity
-          key={m.key}
-          style={[styles.metricOption, rowMetric === m.key && styles.metricOptionActive]}
-          onPress={() => changeRowMetric(m.key)}
-          hitSlop={{ top: 4, bottom: 4 }}
-          accessibilityRole="tab"
-          aria-selected={rowMetric === m.key}
-        >
-          <Text style={[styles.metricOptionText, rowMetric === m.key && styles.metricOptionTextActive]}>
-            {m.key === 'daily' ? dailyLabel : m.label}
-          </Text>
-        </TouchableOpacity>
-      ))}
-      </ScrollView>
+      <Text style={styles.groupsActivePeriod}>
+        {activePeriod ? activePeriod.label : dailyLabel}
+      </Text>
     </View>
   );
 
@@ -687,7 +658,15 @@ export const PortfolioScreen = () => {
               <ChevronRight size={14} color={colors.warning} />
             </TouchableOpacity>
           )}
-          <PortfolioTrendChart points={historyPoints} live={trendLive} />
+          <PortfolioTrendChart
+            points={historyPoints}
+            live={trendLive}
+            range={selectedTimeframe}
+            onChangeRange={changeTimeframe}
+            dailyChange={globalDailyChange}
+            hasDailyData={globalDailyCoverage.withData > 0}
+            dailyLabel={dailyLabel}
+          />
         </View>
       )}
 
@@ -760,7 +739,7 @@ export const PortfolioScreen = () => {
           </Text>
         </TouchableOpacity>
       )}
-      {transactions.length > 0 && metricSelector}
+      {transactions.length > 0 && groupsSectionHeader}
     </View>
   );
 
@@ -1086,7 +1065,7 @@ export const PortfolioScreen = () => {
                     currency={asset.currency}
                     annualizedReturn={asset.annualizedReturn}
                     isAnnualizedExtrapolated={asset.isAnnualizedExtrapolated}
-                    metric={activePeriod ? 'period' : (rowMetric as 'total' | 'daily' | 'annual')}
+                    metric={activePeriod ? 'period' : 'daily'}
                     periodLabel={activePeriod?.label}
                     periodGain={!activePeriod ? undefined : !periodResults ? (periodError ? null : undefined) : (periodResults.assets[asset.symbol]?.percent == null ? null : periodResults.assets[asset.symbol]!.gain)}
                     periodPercent={periodResults?.assets[asset.symbol]?.percent ?? null}
@@ -1546,43 +1525,20 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     marginTop: 6,
   },
   groupsHeader: {
-    gap: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     marginTop: 24,
-  },
-  metricScroll: {
-    flexGrow: 0,
-    marginHorizontal: -20,
   },
   groupsHeading: {
     color: colors.text,
     fontSize: 17,
     fontWeight: '700',
   },
-  metricSelector: {
-    flexDirection: 'row',
-    gap: 6,
-    paddingHorizontal: 20,
-  },
-  metricOption: {
-    minHeight: 40,
-    backgroundColor: colors.inputBackground,
-    borderWidth: 1,
-    borderColor: 'transparent',
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-    borderRadius: 8,
-  },
-  metricOptionActive: {
-    backgroundColor: colors.card,
-    borderColor: colors.text,
-  },
-  metricOptionText: {
+  groupsActivePeriod: {
+    color: colors.textSecondary,
     fontSize: 13,
     fontWeight: '600',
-    color: colors.textSecondary,
-  },
-  metricOptionTextActive: {
-    color: colors.text,
   },
   metricMissing: {
     fontSize: 13,

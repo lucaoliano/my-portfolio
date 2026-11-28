@@ -176,6 +176,17 @@ const anc = buildDailyBackfill([tx({symbol:'IE00Y',isin:'IE00Y',source:'scalable
 eq('backfill anchored to purchase and current price', anc.map(p => [p.date, p.invested, p.costBasis]), [['2026-01-15', 1000, 1000], ['2026-10-12', 1150, 1000]]);
 eq('YTD start', periodStart('YTD', new Date(2026, 9, 12)), '2025-12-31');
 eq('1M start', periodStart('1M', new Date(2026, 9, 12)), '2026-09-12');
+eq('ALL start', periodStart('ALL', new Date(2026, 10, 27), '2026-11-06'), '2026-11-05');
+eq('MAX start', periodStart('MAX', new Date(2026, 10, 27), '2026-11-06'), '2026-11-05');
+// Rendimento "Dall'inizio": due acquisti (10 a 100 il giorno 1, chiusura 110; +10 a 110 il giorno 2) e chiusura finale a 121 → TWR +21%, guadagno +€320 (2420 - 2100)
+pp = computePeriodPerformance(
+  [tx({ symbol: 'A', quantity: 10, purchasePrice: 100, date: '2026-11-06' }), tx({ symbol: 'A', quantity: 10, purchasePrice: 110, date: '2026-11-25' })],
+  { A: ser([['2026-11-06', 110], ['2026-11-25', 110]]) },
+  { A: 121 },
+  periodStart('ALL', new Date(2026, 10, 27), '2026-11-06'),
+  '2026-11-27'
+);
+eq('period ALL TWR and gain', pp && [Math.round(pp.gain), Math.round(pp.percent! * 100) / 100], [320, 21]);
 // Bollo / IVAFE: 0,2% sul valore al 31/12, in proporzione ai giorni
 const r2 = (n: number) => Math.round(n * 100) / 100;
 let wt = estimateWealthTax([tx({symbol:'A',quantity:100,purchasePrice:90,date:'2024-05-01'})], 2025, () => 100);
