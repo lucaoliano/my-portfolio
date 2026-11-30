@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, deleteApp } from 'firebase/app';
 import {
   initializeAuth,
   connectAuthEmulator,
@@ -16,6 +16,7 @@ import {
   query,
   where,
   writeBatch,
+  terminate,
 } from 'firebase/firestore';
 import {
   DEFAULT_PORTFOLIO,
@@ -267,9 +268,13 @@ const runE2ETests = async () => {
   const reordered = reorderPortfoliosList(remainingPortfolios, 0, 1);
   assert('Reorder moves item', reordered[0].id === remainingPortfolios[1].id);
 
+  await terminate(db);
+  await deleteApp(app);
+
   console.log('\n=========================================');
   if (failures === 0) {
     console.log('🎉 ALL E2E PORTFOLIO TESTS PASSED SUCCESSFULLY!');
+    process.exit(0);
   } else {
     console.error(`💥 ${failures} TEST(S) FAILED!`);
     process.exit(1);

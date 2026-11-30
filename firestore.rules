@@ -7,7 +7,7 @@ service cloud.firestore {
 
     // Le sole preferenze che l'app può scrivere: stato, liquidità e date le scrive solo il server
     function scalableClientKeys() {
-      return ['autoSync', 'includeCashInTotal', 'interestPlan', 'interestRate'];
+      return ['autoSync', 'includeCashInTotal', 'interestPlan', 'interestRate', 'selectedPortfolioId', 'syncPortfolioGroups'];
     }
 
     function serverOnlyScalableKeys() {
@@ -50,7 +50,9 @@ service cloud.firestore {
         && docId != 'scalable_device_auth_pending';
     }
     match /portfolios/{userId}/settings/{docId}/{subcollection}/{rest=**} {
-      allow read, write: if isOwner(userId) && docId != 'integration_scalable';
+      allow read, write: if isOwner(userId)
+        && docId != 'integration_scalable'
+        && docId != 'scalable_device_auth_pending';
     }
   }
 }

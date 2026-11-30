@@ -1,5 +1,8 @@
 {
   "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "nodenext",
+    "esModuleInterop": true,
     "strict": true,
     "forceConsistentCasingInFileNames": true,
     "allowJs": true,
@@ -7,6 +10,7 @@
   },
   "include": [
     "*.js",
-    "eslint.config.mjs"
+    "eslint.config.mjs",
+    "test/**/*.ts"
   ]
 }

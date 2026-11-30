@@ -55,11 +55,14 @@ export interface QuotesResponse {
 /**
  * Fetch quotes for multiple symbols using Firebase Cloud Functions, preserving service failure state.
  */
-export const getQuotesDetailed = async (symbols: string[]): Promise<QuotesResponse> => {
+export const getQuotesDetailed = async (
+  symbols: string[],
+  forceRefresh = false
+): Promise<QuotesResponse> => {
   if (!symbols || symbols.length === 0) return { quotes: [], yahooFailed: false };
 
   const getQuotesFn = httpsCallable(functions, 'getQuotes');
-  const result = await getQuotesFn({ symbols });
+  const result = await getQuotesFn({ symbols, forceRefresh });
   const data = result.data as { quotes?: YahooQuote[]; yahooFailed?: boolean } | null;
   const quotes = data?.quotes || [];
   const yahooFailed = typeof data?.yahooFailed === 'boolean' ? data.yahooFailed : false;

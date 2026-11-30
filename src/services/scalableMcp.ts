@@ -2,7 +2,16 @@ import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { db, functions } from '../config/firebase';
 import { getUserIntegrationPath } from '../constants/collections';
-import { ScalableMcpConfig, ScalableSavingsPlan, ScalablePriceAlert, ScalableTaxReport } from '../types';
+import {
+  ScalableMcpConfig,
+  ScalableSavingsPlan,
+  ScalableSavingsPlanCosts,
+  ScalablePriceAlert,
+  ScalableTaxReport,
+  ScalableWatchlistItem,
+  ScalableSecurityNews,
+  ScalablePortfolioChartSeries,
+} from '../types';
 
 export const DEFAULT_SCALABLE_MCP_URL = 'https://mcp.scalable.capital/mcp';
 
@@ -101,14 +110,24 @@ export async function getScalableConfig(userId: string): Promise<ScalableMcpConf
 }
 
 /** Preferenze che l'app può salvare; stato, liquidità e credenziali li scrive solo il server. */
-export type ScalablePreferences = Pick<ScalableMcpConfig, 'autoSync' | 'includeCashInTotal' | 'interestPlan' | 'interestRate'>;
+export type ScalablePreferences = Pick<
+  ScalableMcpConfig,
+  'autoSync' | 'includeCashInTotal' | 'interestPlan' | 'interestRate' | 'selectedPortfolioId' | 'syncPortfolioGroups'
+>;
 
 /**
  * Salva solo le preferenze indicate, senza rileggere e rimandare il resto del documento
  * (che nei documenti legacy può contenere credenziali).
  */
 export async function saveScalableConfig(userId: string, prefs: Partial<ScalablePreferences>): Promise<void> {
-  const allowed: (keyof ScalablePreferences)[] = ['autoSync', 'includeCashInTotal', 'interestPlan', 'interestRate'];
+  const allowed: (keyof ScalablePreferences)[] = [
+    'autoSync',
+    'includeCashInTotal',
+    'interestPlan',
+    'interestRate',
+    'selectedPortfolioId',
+    'syncPortfolioGroups',
+  ];
   const clean: Record<string, unknown> = {};
   for (const key of allowed) {
     if (prefs[key] !== undefined) clean[key] = prefs[key];
@@ -188,12 +207,12 @@ export interface FetchSavingsPlansResult {
 /**
  * Calls backend to fetch Scalable Savings Plans.
  */
-export async function fetchScalableSavingsPlans(): Promise<FetchSavingsPlansResult> {
-  const plansCallable = httpsCallable<Record<string, never>, FetchSavingsPlansResult>(
+export async function fetchScalableSavingsPlans(forceRefresh = true): Promise<FetchSavingsPlansResult> {
+  const plansCallable = httpsCallable<{ forceRefresh?: boolean }, FetchSavingsPlansResult>(
     functions,
     'getScalableSavingsPlans'
   );
-  const result = await plansCallable({});
+  const result = await plansCallable({ forceRefresh });
   return result.data;
 }
 
@@ -205,12 +224,12 @@ export interface FetchPriceAlertsResult {
 /**
  * Calls backend to fetch Scalable Price Alerts on-demand.
  */
-export async function fetchScalablePriceAlerts(): Promise<FetchPriceAlertsResult> {
-  const alertsCallable = httpsCallable<Record<string, never>, FetchPriceAlertsResult>(
+export async function fetchScalablePriceAlerts(forceRefresh = true): Promise<FetchPriceAlertsResult> {
+  const alertsCallable = httpsCallable<{ forceRefresh?: boolean }, FetchPriceAlertsResult>(
     functions,
     'getScalablePriceAlerts'
   );
-  const result = await alertsCallable({});
+  const result = await alertsCallable({ forceRefresh });
   return result.data;
 }
 
@@ -293,4 +312,63 @@ export async function pollScalableDeviceAuth(): Promise<ScalableDevicePollResult
   );
   const res = await pollCallable({});
   return res.data;
+}
+
+/**
+ * Cancels pending device authorization state on the backend.
+ */
+export async function cancelScalableDeviceAuth(): Promise<void> {
+  const cancelCallable = httpsCallable<Record<string, never>, { success: boolean }>(
+    functions,
+    'cancelScalableDeviceAuth'
+  );
+  await cancelCallable({});
+}
+
+export async function fetchScalableWatchlist(forceRefresh = true): Promise<ScalableWatchlistItem[]> {
+  const fn = httpsCallable<{ forceRefresh?: boolean }, { success: boolean; items: ScalableWatchlistItem[] }>(
+    functions,
+    'getScalableWatchlist'
+  );
+  const res = await fn({ forceRefresh });
+  return res.data.items || [];
+}
+
+export async function fetchScalableSecurityNews(
+  isin: string,
+  locale = 'en_DE'
+): Promise<ScalableSecurityNews | null> {
+  const fn = httpsCallable<{ isin: string; locale: string }, { news: ScalableSecurityNews | null }>(
+    functions,
+    'getScalableSecurityNews'
+  );
+  const res = await fn({ isin, locale });
+  return res.data.news || null;
+}
+
+export async function fetchScalablePortfolioChart(): Promise<ScalablePortfolioChartSeries[]> {
+  const fn = httpsCallable<{ portfolio: boolean }, { portfolioSeries?: ScalablePortfolioChartSeries[] | null }>(
+    functions,
+    'getScalableChart'
+  );
+  const res = await fn({ portfolio: true });
+  return res.data.portfolioSeries || [];
+}
+
+export async function fetchScalableSavingsPlanCosts(
+  isin: string,
+  amount: number,
+  frequency: ScalableSavingsPlan['frequency'] = 'monthly'
+): Promise<ScalableSavingsPlanCosts | null> {
+  const fn = httpsCallable<
+    { isin: string; amount: number; frequency: string },
+    { costs: ScalableSavingsPlanCosts | null }
+  >(functions, 'getScalableSavingsPlanCosts');
+  const res = await fn({ isin, amount, frequency });
+  return res.data.costs || null;
+}
+
+export async function deleteUserAccount(): Promise<void> {
+  const fn = httpsCallable<{ confirm: 'DELETE' }, { success: boolean }>(functions, 'deleteUserAccount');
+  await fn({ confirm: 'DELETE' });
 }

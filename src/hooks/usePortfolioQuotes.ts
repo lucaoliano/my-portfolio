@@ -30,46 +30,82 @@ export interface PortfolioQuotesState {
   refresh: (showRefreshIndicator?: boolean) => Promise<void>;
 }
 
+const SCALABLE_QUOTE_TTL_MS = 5 * 60 * 1000;
+
+interface CachedScalableEntry {
+  quote: YahooQuote;
+  updatedAtMs: number;
+}
+
 const readScalableQuotes = async (
   userId: string,
   transactions: Transaction[]
-): Promise<Record<string, YahooQuote>> => {
-  const map: Record<string, YahooQuote> = {};
+): Promise<{ quotes: Record<string, YahooQuote>; staleSymbols: Set<string> }> => {
+  const entries: Record<string, CachedScalableEntry> = {};
   const snap = await getDoc(doc(db, 'portfolios', userId, 'settings', 'scalable_quotes'));
-  if (!snap.exists()) return map;
+  if (!snap.exists()) return { quotes: {}, staleSymbols: new Set() };
 
+  const nowMs = Date.now();
   for (const [sym, q] of Object.entries(snap.data())) {
     const item = q as {
       shortName?: string;
       longName?: string;
       regularMarketPrice?: number;
+      regularMarketChangePercent?: number;
+      regularMarketChange?: number;
+      hasDailyChange?: boolean;
       currency?: string;
+      updatedAt?: string;
     };
     if (item.regularMarketPrice && item.regularMarketPrice > 0) {
-      map[sym] = {
-        symbol: sym,
-        shortName: item.shortName || sym,
-        longName: item.longName || sym,
-        regularMarketPrice: item.regularMarketPrice,
-        regularMarketChangePercent: 0,
-        regularMarketChange: 0,
-        currency: item.currency || 'EUR',
-        source: 'scalable',
-        hasDailyChange: false,
+      const hasNativeDaily = item.hasDailyChange === true || typeof item.regularMarketChangePercent === 'number';
+      const updatedAtMs = item.updatedAt ? new Date(item.updatedAt).getTime() : 0;
+      entries[sym] = {
+        updatedAtMs,
+        quote: {
+          symbol: sym,
+          shortName: item.shortName || sym,
+          longName: item.longName || sym,
+          regularMarketPrice: item.regularMarketPrice,
+          regularMarketChangePercent: item.regularMarketChangePercent ?? 0,
+          regularMarketChange: item.regularMarketChange ?? 0,
+          currency: item.currency || 'EUR',
+          source: 'scalable',
+          hasDailyChange: hasNativeDaily,
+        },
       };
     }
   }
 
   // Le transazioni possono usare il ticker o l'ISIN: collega le due chiavi
   transactions.forEach(t => {
-    if (t.isin && map[t.isin] && !map[t.symbol]) {
-      map[t.symbol] = { ...map[t.isin], symbol: t.symbol, shortName: t.name || map[t.isin].shortName || t.symbol };
+    if (t.isin && entries[t.isin] && !entries[t.symbol]) {
+      entries[t.symbol] = {
+        updatedAtMs: entries[t.isin].updatedAtMs,
+        quote: {
+          ...entries[t.isin].quote,
+          symbol: t.symbol,
+          shortName: t.name || entries[t.isin].quote.shortName || t.symbol,
+        },
+      };
     }
-    if (t.symbol && map[t.symbol] && t.isin && !map[t.isin]) {
-      map[t.isin] = { ...map[t.symbol], symbol: t.isin };
+    if (t.symbol && entries[t.symbol] && t.isin && !entries[t.isin]) {
+      entries[t.isin] = {
+        updatedAtMs: entries[t.symbol].updatedAtMs,
+        quote: { ...entries[t.symbol].quote, symbol: t.isin },
+      };
     }
   });
-  return map;
+
+  const quotes: Record<string, YahooQuote> = {};
+  const staleSymbols = new Set<string>();
+  for (const [sym, entry] of Object.entries(entries)) {
+    quotes[sym] = entry.quote;
+    if (!entry.updatedAtMs || (nowMs - entry.updatedAtMs) >= SCALABLE_QUOTE_TTL_MS) {
+      staleSymbols.add(sym);
+    }
+  }
+  return { quotes, staleSymbols };
 };
 
 /**
@@ -79,7 +115,8 @@ const readScalableQuotes = async (
 export const usePortfolioQuotes = (
   userId: string | undefined,
   transactions: Transaction[],
-  transactionsLoading: boolean
+  transactionsLoading: boolean,
+  deferInitialFetch = false
 ): PortfolioQuotesState => {
   const cached = lastQuotes && lastQuotes.userId === userId ? lastQuotes : null;
   const [quotes, setQuotes] = useState<Record<string, YahooQuote>>(cached?.quotes ?? {});
@@ -89,11 +126,30 @@ export const usePortfolioQuotes = (
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const transactionsRef = useRef(transactions);
+  const deferRef = useRef(deferInitialFetch);
+  const prevDeferRef = useRef(deferInitialFetch);
+  const didFetchDuringDeferRef = useRef(false);
   useEffect(() => {
     transactionsRef.current = transactions;
   }, [transactions]);
+  useEffect(() => {
+    deferRef.current = deferInitialFetch;
+  }, [deferInitialFetch]);
 
   const refresh = useCallback(async (showRefreshIndicator = false) => {
+    if (!userId) {
+      lastQuotes = null;
+      setQuotes({});
+      setFxRates({});
+      setUpdatedAt(null);
+      setError(null);
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+    if (deferRef.current) {
+      didFetchDuringDeferRef.current = true;
+    }
     const txs = transactionsRef.current;
     // Ignora le posizioni completamente chiuse (quantità 0): non servono quotazioni live
     const qtyByPosition: Record<string, number> = {};
@@ -123,9 +179,12 @@ export const usePortfolioQuotes = (
 
     try {
       let scalableQuotes: Record<string, YahooQuote> = {};
+      let staleScalableSymbols = new Set<string>();
       if (userId) {
         try {
-          scalableQuotes = await readScalableQuotes(userId, txs);
+          const cachedScalable = await readScalableQuotes(userId, txs);
+          scalableQuotes = cachedScalable.quotes;
+          staleScalableSymbols = cachedScalable.staleSymbols;
         } catch (sqErr) {
           console.warn('Error reading scalable quotes:', sqErr);
         }
@@ -139,19 +198,27 @@ export const usePortfolioQuotes = (
       ));
       const fxSymbols = foreignCurrencies.map(c => `${c}EUR=X`);
 
-      const symbolsToFetch = uniqueSymbols.filter(s => !scalableQuotes[s]);
-      const scalableSymbols = uniqueSymbols.filter(s => scalableQuotes[s]);
+      const symbolsToFetch = uniqueSymbols.filter(
+        s => !scalableQuotes[s] || showRefreshIndicator || staleScalableSymbols.has(s)
+      );
+      const scalableSymbolsMissingDaily = uniqueSymbols.filter(
+        s => scalableQuotes[s] && !scalableQuotes[s].hasDailyChange && !symbolsToFetch.includes(s)
+      );
       const [quotesResult, dailyChanges] = await Promise.all([
         symbolsToFetch.length + fxSymbols.length > 0
-          ? getQuotesDetailed([...symbolsToFetch, ...fxSymbols])
+          ? getQuotesDetailed([...symbolsToFetch, ...fxSymbols], showRefreshIndicator)
           : Promise.resolve({ quotes: [] as YahooQuote[], yahooFailed: false }),
-        // Scalable non dà la variazione di oggi: la prendiamo da Yahoo per lo stesso ISIN
-        getDailyChanges(scalableSymbols),
+        // Solo per titoli Scalable privi della variazione giornaliera nativa (performancesByTimeframe)
+        getDailyChanges(scalableSymbolsMissingDaily),
       ]);
       const yahooQuotes = quotesResult.quotes;
 
       const next: Record<string, YahooQuote> = {};
       for (const [sym, q] of Object.entries(scalableQuotes)) {
+        if (q.hasDailyChange) {
+          next[sym] = q;
+          continue;
+        }
         const change = dailyChanges[sym];
         if (change) {
           // La percentuale di Yahoo applicata al prezzo Scalable: variazione assoluta per quota
@@ -177,13 +244,19 @@ export const usePortfolioQuotes = (
           if (q.regularMarketPrice > 0) rates[fx[1]] = q.regularMarketPrice;
           return;
         }
-        if (!next[q.symbol]) {
-          const isScalable = q.source === 'scalable';
-          if (isScalable) newlyScalableSymbols.push(q.symbol);
+        const isScalable = q.source === 'scalable';
+        const hasNativeScalableDaily =
+          isScalable &&
+          (q.hasDailyChange === true ||
+            (typeof q.regularMarketChangePercent === 'number' &&
+              (q.regularMarketChangePercent !== 0 || q.regularMarketChange !== 0)));
+        // Aggiorna sempre se arrivato fresco dal server (o se mancava in next)
+        if (!next[q.symbol] || showRefreshIndicator || staleScalableSymbols.has(q.symbol)) {
+          if (isScalable && !hasNativeScalableDaily) newlyScalableSymbols.push(q.symbol);
           next[q.symbol] = {
             ...q,
             source: isScalable ? 'scalable' : 'yahoo',
-            hasDailyChange: !isScalable && typeof q.regularMarketChange === 'number',
+            hasDailyChange: isScalable ? hasNativeScalableDaily : typeof q.regularMarketChange === 'number',
           };
         }
       });
@@ -227,7 +300,26 @@ export const usePortfolioQuotes = (
   }, [userId]);
 
   useEffect(() => {
-    if (transactionsLoading) return;
+    const justFinishedDefer = prevDeferRef.current && !deferInitialFetch;
+    prevDeferRef.current = deferInitialFetch;
+
+    if (!userId) {
+      lastQuotes = null;
+      didFetchDuringDeferRef.current = false;
+      const clearId = setTimeout(() => {
+        setQuotes({});
+        setFxRates({});
+        setUpdatedAt(null);
+        setError(null);
+        setLoading(false);
+      }, 0);
+      return () => clearTimeout(clearId);
+    }
+    if (transactionsLoading || deferInitialFetch) return;
+    if (justFinishedDefer && didFetchDuringDeferRef.current) {
+      didFetchDuringDeferRef.current = false;
+      return;
+    }
     const timeoutId = setTimeout(() => {
       if (transactions.length > 0) {
         refresh();
@@ -236,7 +328,7 @@ export const usePortfolioQuotes = (
       }
     }, 0);
     return () => clearTimeout(timeoutId);
-  }, [transactions, transactionsLoading, refresh]);
+  }, [userId, transactions, transactionsLoading, deferInitialFetch, refresh]);
 
   return { quotes, fxRates, loading, refreshing, error, updatedAt, refresh };
 };

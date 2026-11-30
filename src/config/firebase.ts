@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaEnterpriseProvider, ReCaptchaV3Provider } from 'firebase/app-check';
 import {
   getFirestore,
   initializeFirestore,
@@ -25,6 +26,22 @@ const firebaseConfig = {
 
 // Initialize Firebase
 const app = initializeApp(firebaseConfig);
+
+const useLocalEmulators = __DEV__ && process.env.EXPO_PUBLIC_DISABLE_EMULATORS !== 'true';
+const appCheckSiteKey = process.env.EXPO_PUBLIC_FIREBASE_APP_CHECK_KEY;
+if (Platform.OS === 'web' && typeof window !== 'undefined' && appCheckSiteKey && !useLocalEmulators) {
+  try {
+    const provider = process.env.EXPO_PUBLIC_FIREBASE_APP_CHECK_PROVIDER === 'v3'
+      ? new ReCaptchaV3Provider(appCheckSiteKey)
+      : new ReCaptchaEnterpriseProvider(appCheckSiteKey);
+    initializeAppCheck(app, {
+      provider,
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch (e) {
+    console.warn('App Check non inizializzato:', e);
+  }
+}
 
 // Cloud Firestore con cache persistente sul web (IndexedDB): all'apertura mostra subito gli ultimi dati,
 // anche offline, poi li aggiorna. Si svuota all'uscita dall'account (signOutAndClearData).
@@ -64,7 +81,7 @@ if (Platform.OS === 'web' && typeof window !== 'undefined') {
 export const auth = authInstance;
 
 // Collega l'app agli emulatori locali durante lo sviluppo (se non disabilitato esplicitamente)
-if (__DEV__ && process.env.EXPO_PUBLIC_DISABLE_EMULATORS !== 'true') {
+if (useLocalEmulators) {
   try {
     const host = Platform.OS === 'web' && typeof window !== 'undefined' && window.location.hostname
       ? window.location.hostname

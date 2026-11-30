@@ -18,6 +18,7 @@ import { PortfolioSkeleton } from '../components/PortfolioSkeleton';
 import { UpdatePrompt } from '../components/UpdatePrompt';
 import { InstallPrompt } from '../components/InstallPrompt';
 import { useBiometrics } from '../hooks/useBiometrics';
+import { subscribeAppLockRequest } from '../utils/appLock';
 import * as taxLossTracker from '../utils/taxLossTracker';
 import * as wealthTax from '../utils/wealthTax';
 import * as savingsPlansRebalance from '../utils/savingsPlansRebalance';
@@ -34,7 +35,7 @@ import * as formatters from '../utils/formatters';
 import * as webauthn from '../utils/webauthn';
 import * as scalableMcp from '../services/scalableMcp';
 
-if (typeof window !== 'undefined') {
+if ((__DEV__ || process.env.EXPO_PUBLIC_E2E === 'true') && typeof window !== 'undefined') {
   (window as unknown as { __FINANCE_UTILS__?: Record<string, unknown> }).__FINANCE_UTILS__ = {
     auth,
     db,
@@ -90,6 +91,14 @@ function InnerLayout() {
   }, []);
 
   React.useEffect(() => {
+    return subscribeAppLockRequest(() => {
+      if (isEnabled) {
+        setIsUnlocked(false);
+      }
+    });
+  }, [isEnabled]);
+
+  React.useEffect(() => {
     const handleAppStateChange = (nextAppState: AppStateStatus) => {
       if (nextAppState === 'background' || nextAppState === 'inactive') {
         if (isEnabled) {
@@ -103,6 +112,48 @@ function InnerLayout() {
       subscription.remove();
     };
   }, [isEnabled]);
+
+  // Su Web/PWA AppState non copre inattività o cambio scheda prolungato: riblocca dopo 5 min idle o >60s nascosta
+  React.useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (!user || !isEnabled || !isUnlocked) return;
+
+    const WEB_IDLE_LOCK_MS = 5 * 60 * 1000;
+    const WEB_HIDDEN_LOCK_MS = 60 * 1000;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let hiddenAt: number | null = null;
+
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        setIsUnlocked(false);
+      }, WEB_IDLE_LOCK_MS);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        if (hiddenAt !== null && Date.now() - hiddenAt >= WEB_HIDDEN_LOCK_MS) {
+          setIsUnlocked(false);
+          return;
+        }
+        hiddenAt = null;
+        resetIdleTimer();
+      }
+    };
+
+    const events: (keyof WindowEventMap)[] = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach(ev => window.addEventListener(ev, resetIdleTimer, { passive: true }));
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    resetIdleTimer();
+
+    return () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      events.forEach(ev => window.removeEventListener(ev, resetIdleTimer));
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [user, isEnabled, isUnlocked]);
 
   const isLocked = Boolean(!loading && !biometricLoading && user && isEnabled && !isUnlocked);
 

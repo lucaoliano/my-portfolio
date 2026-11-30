@@ -116,6 +116,35 @@ export interface UserSettings {
   defaultPortfolioId?: string;
 }
 
+export interface ScalableFixedTermAccount {
+  id: string;
+  name?: string;
+  state: string;
+  fixedTerm?: string;
+  interestRate?: number;
+  effectiveInterestRate?: number;
+  totalAmount: number;
+  currentAccruedAmount?: number;
+  estimatedPayoutAmount?: number;
+  autoRenewal?: boolean;
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface ScalablePortfolioChartSeries {
+  timeframe?: string;
+  closingReferencePoint?: {
+    valuation?: number | string;
+    absoluteReturn?: number | string;
+    timestampUtc?: { time?: string };
+  };
+  dataPoints?: {
+    valuation?: number | string;
+    absoluteReturn?: number | string;
+    timestampUtc?: { time?: string };
+  }[];
+}
+
 export interface ScalableMcpConfig {
   enabled: boolean;
   serverUrl: string; // e.g. 'https://mcp.scalable.capital/mcp'
@@ -130,6 +159,26 @@ export interface ScalableMcpConfig {
   errorMessage?: string;
   autoSync?: boolean;
   cashBalance?: number;
+  brokerCashBalance?: number;
+  overnightBalance?: number;
+  overnightInterestRate?: number;
+  overnightAccruedInterest?: number;
+  overnightEstimatedNextPayout?: number;
+  overnightNextPayoutDate?: string;
+  overnightLifetimeAccrued?: number;
+  overnightInterestBearingAmount?: number;
+  fixedTermBalance?: number;
+  fixedTermAccounts?: ScalableFixedTermAccount[];
+  selectedPortfolioId?: string;
+  availablePortfolioIds?: string[];
+  syncPortfolioGroups?: boolean;
+  buyingPower?: {
+    cashAvailableToInvest?: number;
+    pendingBuyOrdersAmount?: number;
+    pendingSavingsPlanAmount?: number;
+    estimatedTaxes?: number;
+    loaned?: number;
+  };
   syncedTransactionsCount?: number;
   interestRate?: number;
   interestPlan?: 'free' | 'prime' | 'prime_plus' | 'custom';
@@ -166,6 +215,17 @@ export interface ScalableSavingsPlansDoc {
   updatedAt: string;
 }
 
+export interface ScalableSavingsPlanCosts {
+  entryCostAmount: number | null;
+  entryCostPercent: number | null;
+  ongoingProductPercent: number | null;
+  ongoingServicePercent: number | null;
+  ongoingTotalPercent: number | null;
+  exitCostAmount: number | null;
+  fiveYearsCostAmount: number | null;
+  fiveYearsCostPercent: number | null;
+}
+
 export interface ScalablePriceAlert {
   id: string;
   symbol: string;
@@ -182,6 +242,65 @@ export interface ScalablePriceAlert {
 export interface ScalablePriceAlertsDoc {
   alerts: ScalablePriceAlert[];
   updatedAt: string;
+}
+
+export interface ScalableWatchlistItem {
+  isin: string;
+  name: string;
+  type: string;
+  currentPrice?: number;
+  dailyChangePercent?: number;
+  currency?: string;
+}
+
+export interface ScalableWatchlistDoc {
+  items: ScalableWatchlistItem[];
+  updatedAt: string;
+}
+
+export interface ScalablePortfolioGroup {
+  id: string;
+  name: string;
+  description?: string;
+  isins: string[];
+}
+
+export interface ScalablePortfolioGroupsDoc {
+  groups: ScalablePortfolioGroup[];
+  updatedAt: string;
+}
+
+export interface ScalableCashEvent {
+  id: string;
+  type: string;
+  amount: number;
+  currency: string;
+  date: string;
+  description?: string;
+  relatedIsin?: string;
+}
+
+export interface ScalableCashEventsDoc {
+  events: ScalableCashEvent[];
+  dividendsTotal: number;
+  interestTotal: number;
+  taxesTotal: number;
+  depositsTotal: number;
+  withdrawalsTotal: number;
+  updatedAt: string;
+}
+
+export interface ScalableSecurityNews {
+  isin: string;
+  shortSummary: string | null;
+  longSummary: string | null;
+  lastUpdated: string | null;
+  sources: {
+    id: string;
+    headline: string;
+    sourceName: string;
+    publishedAt: string | null;
+  }[];
 }
 
 export interface TaxLossBucket {

@@ -5,13 +5,13 @@ import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator, Modal, Pressable, Alert, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ChevronRight, Plus, Copy, Bell, TrendingDown, TrendingUp } from 'lucide-react-native';
+import { ChevronRight, Plus, Copy, Bell, TrendingDown, TrendingUp, Newspaper } from 'lucide-react-native';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import * as Clipboard from 'expo-clipboard';
 import { useAppTheme } from '../../theme/ThemeContext';
 import { db, auth } from '../../config/firebase';
 import { collection, query, where, onSnapshot, doc, setDoc } from 'firebase/firestore';
-import { Transaction } from '../../types';
+import { Transaction, ScalableSecurityNews } from '../../types';
 import { formatNumber, formatQuantity, formatDate, formatSignedCurrency, getCurrencySymbol } from '../../utils/formatters';
 import { CopyableText } from '../../components/CopyableText';
 import { MetricChip } from '../../components/MetricChip';
@@ -21,7 +21,9 @@ import { calculatePosition } from '../../utils/portfolioAggregator';
 import { usePortfolioOverview } from '../../hooks/usePortfolioOverview';
 import { calculateTransactionsXIRR } from '../../utils/xirr';
 import { getQuotes, YahooQuote } from '../../services/yahooFinance';
+import { fetchScalableSecurityNews } from '../../services/scalableMcp';
 import { useScalablePriceAlerts } from '../../hooks/useScalablePriceAlerts';
+import { useScalableExtras } from '../../hooks/useScalableExtras';
 import { calculateAlertStatus, getAlertsForSymbol } from '../../utils/priceAlerts';
 import { ASSET_CLASSES, AssetCategoryInfo, resolveAssetCategory } from '../../constants/assetClasses';
 
@@ -63,10 +65,14 @@ export const AssetDetailsScreen = () => {
 
   const userId = auth.currentUser?.uid;
   const { alerts: allScalableAlerts } = useScalablePriceAlerts(userId);
+  const { cashEvents } = useScalableExtras(userId);
   const assetAlerts = getAlertsForSymbol(allScalableAlerts, effectiveSymbol);
   const [categoryInfo, setCategoryInfo] = useState<AssetCategoryInfo | null>(null);
   const [scalableAssetData, setScalableAssetData] = useState<{ currentPrice?: number; currency?: string; fromQuotes?: boolean } | null>(null);
   const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [news, setNews] = useState<ScalableSecurityNews | null>(null);
+  const [loadingNews, setLoadingNews] = useState(false);
+  const [newsRequested, setNewsRequested] = useState(false);
 
   useEffect(() => {
     if (!effectiveSymbol) return;
@@ -248,9 +254,36 @@ export const AssetDetailsScreen = () => {
   }, [transactions, currentValue]);
 
   // Titoli in valuta estera: guadagno in euro e quanto ne dipende dal cambio (serve il cambio degli acquisti)
-  const { aggregation, portfolios } = usePortfolioOverview(auth.currentUser?.uid, params.portfolioId);
+  const { aggregation, portfolios, isScalableConnected } = usePortfolioOverview(auth.currentUser?.uid, params.portfolioId);
   const overviewAsset = aggregation.globalAssets.find(a => a.symbol === effectiveSymbol);
   const isForeignAsset = !!overviewAsset && overviewAsset.currency !== 'EUR';
+
+  const assetIsin = React.useMemo(() => {
+    const sym = effectiveSymbol.toUpperCase();
+    if (/^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(sym)) return sym;
+    return transactions.find(t => t.isin)?.isin?.toUpperCase() || null;
+  }, [effectiveSymbol, transactions]);
+
+  const assetDistributions = React.useMemo(() => {
+    if (!assetIsin || !cashEvents?.events) return 0;
+    return cashEvents.events
+      .filter(e => e.relatedIsin?.toUpperCase() === assetIsin && /DISTRIBUTION|DIVIDEND/.test(e.type))
+      .reduce((sum, e) => sum + e.amount, 0);
+  }, [assetIsin, cashEvents]);
+
+  const loadSecurityNews = async () => {
+    if (!assetIsin || loadingNews) return;
+    setLoadingNews(true);
+    setNewsRequested(true);
+    try {
+      const result = await fetchScalableSecurityNews(assetIsin);
+      setNews(result);
+    } catch {
+      setNews(null);
+    } finally {
+      setLoadingNews(false);
+    }
+  };
 
   const activePortfolio = params.portfolioId && params.portfolioId !== 'all'
     ? portfolios.find(p => p.id === params.portfolioId)
@@ -423,6 +456,52 @@ export const AssetDetailsScreen = () => {
         );
       })}
 
+      {assetDistributions > 0 && (
+        <View style={styles.categoryRow}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.categoryLabel}>Dividendi / Distribuzioni</Text>
+            <Text style={styles.categoryHint}>Totale accreditato su Scalable per questo ISIN</Text>
+          </View>
+          <Text style={[styles.categoryValue, { color: colors.positive }]}>+{currencySymbol}{formatNumber(assetDistributions)}</Text>
+        </View>
+      )}
+
+      {isScalableConnected && assetIsin && (
+        <View style={[styles.alertCard, { borderColor: colors.border }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Newspaper size={15} color={colors.scalable} />
+              <Text style={styles.alertTitle}>Notizie da Scalable</Text>
+            </View>
+            {!news && (
+              <TouchableOpacity onPress={loadSecurityNews} disabled={loadingNews} accessibilityRole="button">
+                {loadingNews
+                  ? <ActivityIndicator size="small" color={colors.textSecondary} />
+                  : <Text style={{ color: colors.scalable, fontSize: 13, fontWeight: '600' }}>{newsRequested ? 'Riprova' : 'Carica'}</Text>}
+              </TouchableOpacity>
+            )}
+          </View>
+          {news ? (
+            <View style={{ marginTop: 8, gap: 6 }}>
+              {(news.shortSummary || news.longSummary) && (
+                <Text style={{ color: colors.text, fontSize: 13, lineHeight: 19 }}>
+                  {news.shortSummary || news.longSummary}
+                </Text>
+              )}
+              {news.sources.slice(0, 3).map((src, idx) => (
+                <Text key={src.id || idx} style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 16 }}>
+                  • {src.headline}{src.sourceName ? ` (${src.sourceName})` : ''}
+                </Text>
+              ))}
+            </View>
+          ) : newsRequested && !loadingNews ? (
+            <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 6 }}>
+              Nessuna notizia disponibile per {assetIsin}.
+            </Text>
+          ) : null}
+        </View>
+      )}
+
       <Text style={styles.sectionTitle}>Transazioni</Text>
     </View>
   );
@@ -528,6 +607,14 @@ export const AssetDetailsScreen = () => {
                   <Text style={styles.transactionQuantity}>
                     {isSell ? 'Vendita: ' : ''}{formatQuantity(item.quantity)} {Number(item.quantity) === 1 ? 'quota' : 'quote'} a {currencySymbol}{formatNumber(item.purchasePrice)}
                   </Text>
+                  {((item.fee ?? 0) > 0 || (item.taxes ?? 0) > 0) && (
+                    <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 2 }}>
+                      {[
+                        (item.fee ?? 0) > 0 ? `Commissioni €${formatNumber(item.fee!)}` : null,
+                        (item.taxes ?? 0) > 0 ? `Imposte €${formatNumber(item.taxes!)}` : null,
+                      ].filter(Boolean).join(' · ')}
+                    </Text>
+                  )}
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                   <View style={{ flexDirection: 'column', alignItems: 'flex-end' }}>

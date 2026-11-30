@@ -56,6 +56,8 @@
     "test:calc": "npx --yes tsx scripts/check-calculations.ts",
     "test:portfolios": "npx --yes tsx scripts/test-portfolios-e2e.ts",
     "test:e2e": "firebase emulators:exec --only firestore,auth \"npx --yes tsx scripts/test-portfolios-e2e.ts\"",
+    "test:rules": "firebase emulators:exec --only firestore,auth \"npx --yes tsx scripts/test-firestore-rules.ts\"",
+    "test:functions": "npm --prefix functions test",
     "test:e2e:browser": "firebase emulators:exec --only firestore,auth \"playwright test\"",
     "test:coverage": "playwright test",
     "test:coverage:show": "npx monocart show-report coverage-reports/monocart.html"

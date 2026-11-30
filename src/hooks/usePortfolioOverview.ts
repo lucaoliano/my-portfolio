@@ -14,13 +14,22 @@ import { ScalableInterestPlanId } from '../utils/cashInterest';
  * transazioni, quotazioni, aggregazione per gruppi, liquidità Scalable e health check.
  * Se selectedPortfolioId è indicato (diverso da 'all' o null), filtra le transazioni per quel portafoglio.
  */
-export const usePortfolioOverview = (userId: string | undefined, selectedPortfolioId?: string | null) => {
+export const usePortfolioOverview = (
+  userId: string | undefined,
+  selectedPortfolioId?: string | null,
+  options?: { deferInitialQuotes?: boolean }
+) => {
   const { transactions, loading: txLoading } = useTransactions(userId);
   const { assetCategories } = useAssetCategories(userId);
   const { settings, loading: settingsLoading } = useUserSettings(userId);
-  const { config: scalableConfig } = useScalableConfig(userId);
+  const { config: scalableConfig, loading: scalableConfigLoading } = useScalableConfig(userId);
   const { plans: scalableSavingsPlans } = useScalableSavingsPlans(userId);
-  const quotesState = usePortfolioQuotes(userId, transactions, txLoading);
+  const quotesState = usePortfolioQuotes(
+    userId,
+    transactions,
+    txLoading,
+    options?.deferInitialQuotes ?? false
+  );
 
   const portfolios = useMemo(() => settings?.portfolios || [DEFAULT_PORTFOLIO], [settings?.portfolios]);
   const isFiltered = Boolean(selectedPortfolioId && selectedPortfolioId !== 'all');
@@ -78,6 +87,7 @@ export const usePortfolioOverview = (userId: string | undefined, selectedPortfol
     settings,
     portfolios,
     scalableConfig,
+    scalableConfigLoading,
     isScalableConnected,
     scalableCash,
     configuredInterestRate,

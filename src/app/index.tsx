@@ -85,12 +85,15 @@ export const PortfolioScreen = () => {
     AsyncStorage.setItem('active_portfolio_id', id).catch(() => {});
   };
 
+  const [autoSyncSettled, setAutoSyncSettled] = useState(false);
+
   const {
     allTransactions,
     transactions,
     settings,
     portfolios,
     scalableConfig,
+    scalableConfigLoading,
     isScalableConnected,
     scalableCash,
     configuredInterestRate,
@@ -100,7 +103,7 @@ export const PortfolioScreen = () => {
     allAssets,
     healthCheck,
     isInitialLoading,
-  } = usePortfolioOverview(userId, selectedPortfolioId);
+  } = usePortfolioOverview(userId, selectedPortfolioId, { deferInitialQuotes: !autoSyncSettled });
   const { alerts: scalableAlerts } = useScalablePriceAlerts(userId);
   const { quotes, refreshing, error: quotesError, updatedAt: quotesUpdatedAt, refresh: refreshQuotes } = quotesState;
 
@@ -223,6 +226,7 @@ export const PortfolioScreen = () => {
       setSyncBanner({ type: 'error', message: friendlySyncError(msg), sessionExpired: isSessionError(msg) });
     } finally {
       setScalableSyncing(false);
+      setAutoSyncSettled(true);
     }
   };
 
@@ -296,20 +300,27 @@ export const PortfolioScreen = () => {
 
   // Auto-Sync with Scalable Capital MCP at startup if enabled
   useEffect(() => {
-    if (!userId || !scalableConfig) return;
+    if (!userId || scalableConfigLoading) return;
     if (autoSyncTriggeredRef.current) return;
 
-    if (scalableConfig.enabled && scalableConfig.status === 'connected' && scalableConfig.autoSync) {
+    const shouldAutoSync = Boolean(
+      scalableConfig?.enabled &&
+      scalableConfig?.status === 'connected' &&
+      scalableConfig?.autoSync
+    );
+    const lastSync = scalableConfig?.lastSyncedAt ? new Date(scalableConfig.lastSyncedAt).getTime() : 0;
+    const isStale = Date.now() - lastSync > 60 * 1000;
+
+    if (shouldAutoSync && isStale) {
       autoSyncTriggeredRef.current = true;
-      const lastSync = scalableConfig.lastSyncedAt ? new Date(scalableConfig.lastSyncedAt).getTime() : 0;
-      // Sync if more than 1 minute since last sync (prevents redundant sync loops on fast reloads)
-      if (Date.now() - lastSync > 60 * 1000) {
-        // Fuori dal ciclo dell'effect: la sync aggiorna lo stato (banner, spinner)
-        setTimeout(() => handleSyncScalable(true), 0);
-      }
+      // Fuori dal ciclo dell'effect: la sync aggiorna lo stato (banner, spinner) e poi autoSyncSettled
+      setTimeout(() => handleSyncScalable(true), 0);
+    } else {
+      autoSyncTriggeredRef.current = true;
+      setTimeout(() => setAutoSyncSettled(true), 0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [userId, scalableConfig]);
+  }, [userId, scalableConfig, scalableConfigLoading]);
 
   const toggleIncludeCash = async () => {
     if (!userId) return;

@@ -29,13 +29,17 @@ import {
   refreshScalableSession,
   startScalableDeviceAuth,
   pollScalableDeviceAuth,
+  cancelScalableDeviceAuth,
+  fetchScalableSavingsPlanCosts,
   ScalableDeviceAuthSession,
   DEFAULT_SCALABLE_MCP_URL,
 } from '../../services/scalableMcp';
+import { ScalableSavingsPlanCosts } from '../../types';
 import { formatNumber, formatDate, parseLocalNumber, formatInputNumber } from '../../utils/formatters';
 import { useScalableConfig } from '../../hooks/useScalableConfig';
 import { useScalableSavingsPlans } from '../../hooks/useScalableSavingsPlans';
 import { useScalablePriceAlerts } from '../../hooks/useScalablePriceAlerts';
+import { useScalableExtras } from '../../hooks/useScalableExtras';
 import { usePortfolioOverview } from '../../hooks/usePortfolioOverview';
 import { useScalableTaxReport } from '../../hooks/useScalableTaxReport';
 import { evaluateAllAlerts } from '../../utils/priceAlerts';
@@ -91,9 +95,42 @@ export default function ScalableIntegrationScreen() {
 
   const { config, loading } = useScalableConfig(userId);
   const { plans } = useScalableSavingsPlans(userId);
-  const { alerts, refreshing: refreshingAlerts, refreshAlerts } = useScalablePriceAlerts(userId);
+  const { alerts, refreshing: refreshingAlerts, refreshError: alertsRefreshError, refreshAlerts } = useScalablePriceAlerts(userId);
+  const {
+    watchlist,
+    refreshingWatchlist,
+    refreshWatchlist,
+    portfolioGroups,
+    cashEvents,
+    portfolioChart,
+    loadingChart,
+    loadPortfolioChart,
+  } = useScalableExtras(userId);
   const { transactions, quotesState } = usePortfolioOverview(userId);
   const { taxReport } = useScalableTaxReport(userId, transactions);
+
+  const [expandedPlanCosts, setExpandedPlanCosts] = useState<Record<string, ScalableSavingsPlanCosts | null>>({});
+  const [loadingPlanCostId, setLoadingPlanCostId] = useState<string | null>(null);
+
+  const loadPlanCosts = async (planId: string, isin: string, amount: number, frequency: 'monthly' | 'bimonthly' | 'quarterly' | 'semiannually' | 'annually') => {
+    if (planId in expandedPlanCosts) {
+      setExpandedPlanCosts(prev => {
+        const next = { ...prev };
+        delete next[planId];
+        return next;
+      });
+      return;
+    }
+    setLoadingPlanCostId(planId);
+    try {
+      const costs = await fetchScalableSavingsPlanCosts(isin, amount, frequency);
+      setExpandedPlanCosts(prev => ({ ...prev, [planId]: costs }));
+    } catch {
+      setExpandedPlanCosts(prev => ({ ...prev, [planId]: null }));
+    } finally {
+      setLoadingPlanCostId(null);
+    }
+  };
 
   const isConnected = !!config?.enabled && config?.status === 'connected';
   const isExpired = !!config?.enabled && (config?.status === 'expired' || config?.status === 'error');
@@ -212,6 +249,7 @@ export default function ScalableIntegrationScreen() {
   const cancelConnection = () => {
     stopPolling();
     setSession(null);
+    cancelScalableDeviceAuth().catch(() => {});
   };
 
   const copyCode = async () => {
@@ -521,6 +559,30 @@ export default function ScalableIntegrationScreen() {
                   aria-checked={config?.autoSync ?? true}
                 />
               </View>
+              {config?.availablePortfolioIds && config.availablePortfolioIds.length > 1 && (
+                <View style={styles.settingRow}>
+                  <Text style={styles.settingTitle}>Deposito Scalable da sincronizzare</Text>
+                  <View style={styles.chips} accessibilityRole="radiogroup" aria-label="Deposito Scalable">
+                    {config.availablePortfolioIds.map((pid, idx) => {
+                      const activeId = config.selectedPortfolioId || config.availablePortfolioIds![0];
+                      const selected = pid === activeId;
+                      return (
+                        <TouchableOpacity
+                          key={pid}
+                          style={[styles.chip, selected && styles.chipActive]}
+                          onPress={() => savePref({ selectedPortfolioId: pid })}
+                          accessibilityRole="radio"
+                          aria-checked={selected}
+                        >
+                          <Text style={[styles.chipText, selected && styles.chipTextActive]}>
+                            Deposito {idx + 1} ({pid.slice(0, 6)}…)
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
             </View>
 
             {/* Liquidità */}
@@ -530,6 +592,71 @@ export default function ScalableIntegrationScreen() {
                 <Text style={styles.muted}>Saldo all&apos;ultima sincronizzazione</Text>
                 <Text style={styles.value}>{cash !== null ? eur(cash) : 'n/d'}</Text>
               </View>
+              {typeof config?.overnightBalance === 'number' && config.overnightBalance > 0 && (
+                <View style={{ marginTop: 6 }}>
+                  <View style={styles.rowBetween}>
+                    <Text style={styles.muted}>di cui Overnight ({typeof config.overnightInterestRate === 'number' ? `${formatNumber(config.overnightInterestRate)}%` : 'attivo'})</Text>
+                    <Text style={styles.muted}>{eur(config.overnightBalance)}</Text>
+                  </View>
+                  {(typeof config.overnightEstimatedNextPayout === 'number' || typeof config.overnightLifetimeAccrued === 'number') && (
+                    <View style={[styles.rowBetween, { marginTop: 3, paddingLeft: 8 }]}>
+                      <Text style={styles.muted}>
+                        {typeof config.overnightEstimatedNextPayout === 'number'
+                          ? `Prossimo accredito est.${config.overnightNextPayoutDate ? ` (${formatDate(config.overnightNextPayoutDate)})` : ''}: ${eur(config.overnightEstimatedNextPayout)}`
+                          : 'Interessi storici'}
+                      </Text>
+                      {typeof config.overnightLifetimeAccrued === 'number' && (
+                        <Text style={styles.muted}>Tot. maturati {eur(config.overnightLifetimeAccrued)}</Text>
+                      )}
+                    </View>
+                  )}
+                </View>
+              )}
+              {typeof config?.fixedTermBalance === 'number' && config.fixedTermBalance > 0 && (
+                <View style={{ marginTop: 6 }}>
+                  <View style={styles.rowBetween}>
+                    <Text style={styles.muted}>Conti vincolati (Fixed-Term)</Text>
+                    <Text style={styles.muted}>{eur(config.fixedTermBalance)}</Text>
+                  </View>
+                  {config.fixedTermAccounts?.map(ft => (
+                    <View key={ft.id} style={[styles.rowBetween, { marginTop: 4, paddingLeft: 8 }]}>
+                      <Text style={styles.muted}>
+                        {ft.name || ft.fixedTerm || 'Vincolato'}
+                        {typeof ft.interestRate === 'number' ? ` · ${formatNumber(ft.interestRate)}%` : ''}
+                        {ft.endDate ? ` · scad. ${formatDate(ft.endDate)}` : ''}
+                      </Text>
+                      <Text style={styles.muted}>
+                        {eur(ft.totalAmount)}
+                        {typeof ft.currentAccruedAmount === 'number' && ft.currentAccruedAmount > 0 ? ` (+${eur(ft.currentAccruedAmount)})` : ''}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+              {typeof config?.buyingPower?.cashAvailableToInvest === 'number' && (
+                <View style={[styles.rowBetween, { marginTop: 6 }]}>
+                  <Text style={styles.muted}>Disponibile per investire</Text>
+                  <Text style={styles.muted}>{eur(config.buyingPower.cashAvailableToInvest)}</Text>
+                </View>
+              )}
+              {typeof config?.buyingPower?.pendingBuyOrdersAmount === 'number' && config.buyingPower.pendingBuyOrdersAmount > 0 && (
+                <View style={[styles.rowBetween, { marginTop: 4 }]}>
+                  <Text style={styles.muted}>Impegnato in ordini / PAC</Text>
+                  <Text style={styles.muted}>{eur(config.buyingPower.pendingBuyOrdersAmount + (config.buyingPower.pendingSavingsPlanAmount || 0))}</Text>
+                </View>
+              )}
+              {typeof config?.buyingPower?.estimatedTaxes === 'number' && config.buyingPower.estimatedTaxes > 0 && (
+                <View style={[styles.rowBetween, { marginTop: 4 }]}>
+                  <Text style={styles.muted}>Imposte stimate riservate</Text>
+                  <Text style={styles.muted}>{eur(config.buyingPower.estimatedTaxes)}</Text>
+                </View>
+              )}
+              {typeof config?.buyingPower?.loaned === 'number' && config.buyingPower.loaned > 0 && (
+                <View style={[styles.rowBetween, { marginTop: 4 }]}>
+                  <Text style={styles.muted}>Credito utilizzato</Text>
+                  <Text style={styles.muted}>{eur(config.buyingPower.loaned)}</Text>
+                </View>
+              )}
               <View style={[styles.rowBetween, styles.settingRow]}>
                 <View style={{ flex: 1, marginRight: 12 }}>
                   <Text style={styles.settingTitle}>Includi nel bilancio</Text>
@@ -595,21 +722,47 @@ export default function ScalableIntegrationScreen() {
                   <Text style={styles.value}>{eur(monthlyTotal)} al mese</Text>
                 </View>
                 <Text style={styles.muted}>Totale dei soli piani attivi, con ogni frequenza riportata al mese.</Text>
-                {plans.map(p => (
-                  <View key={p.id} style={styles.listRow}>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={styles.listTitle} numberOfLines={2}>{p.name}</Text>
-                      <Text style={styles.muted}>
-                        {frequencyLabel(p.frequency)}{p.dayOfMonth ? `, giorno ${p.dayOfMonth}` : ''}
-                        {p.status === 'ACTIVE' && p.nextExecutionDate ? ` · prossimo ${formatDate(p.nextExecutionDate)}` : ''}
-                      </Text>
+                {plans.map(p => {
+                  const isIsinPlan = /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test((p.symbol || '').toUpperCase());
+                  const hasCostPanel = p.id in expandedPlanCosts;
+                  const costData = expandedPlanCosts[p.id];
+                  return (
+                    <View key={p.id} style={styles.listRow}>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.listTitle} numberOfLines={2}>{p.name}</Text>
+                        <Text style={styles.muted}>
+                          {frequencyLabel(p.frequency)}{p.dayOfMonth ? `, giorno ${p.dayOfMonth}` : ''}
+                          {p.status === 'ACTIVE' && p.nextExecutionDate ? ` · prossimo ${formatDate(p.nextExecutionDate)}` : ''}
+                        </Text>
+                        {isIsinPlan && (
+                          <TouchableOpacity
+                            style={{ marginTop: 4, alignSelf: 'flex-start' }}
+                            onPress={() => void loadPlanCosts(p.id, p.symbol, p.amount, p.frequency)}
+                            disabled={loadingPlanCostId === p.id}
+                            accessibilityRole="button"
+                          >
+                            <Text style={[styles.muted, { color: colors.scalable, fontWeight: '600' }]}>
+                              {loadingPlanCostId === p.id
+                                ? 'Calcolo costi ex-ante…'
+                                : hasCostPanel ? 'Nascondi costi ex-ante' : 'Vedi costi ex-ante'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                        {hasCostPanel && (
+                          <Text style={[styles.muted, { marginTop: 3 }]}>
+                            {costData
+                              ? `Correnti: ${costData.ongoingTotalPercent !== null ? `${formatNumber(costData.ongoingTotalPercent)}%` : 'n/d'} · Stima 5 anni: ${costData.fiveYearsCostAmount !== null ? eur(costData.fiveYearsCostAmount) : 'n/d'}${costData.fiveYearsCostPercent !== null ? ` (${formatNumber(costData.fiveYearsCostPercent)}%)` : ''}`
+                              : 'Dettaglio costi ex-ante non disponibile per questo strumento.'}
+                          </Text>
+                        )}
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={styles.value}>{eur(p.amount)}</Text>
+                        {p.status !== 'ACTIVE' && <Text style={styles.muted}>{p.status === 'PAUSED' ? 'Sospeso' : 'Non attivo'}</Text>}
+                      </View>
                     </View>
-                    <View style={{ alignItems: 'flex-end' }}>
-                      <Text style={styles.value}>{eur(p.amount)}</Text>
-                      {p.status !== 'ACTIVE' && <Text style={styles.muted}>{p.status === 'PAUSED' ? 'Sospeso' : 'Non attivo'}</Text>}
-                    </View>
-                  </View>
-                ))}
+                  );
+                })}
                 <TouchableOpacity style={styles.linkRow} onPress={() => router.push('/pac-calculator' as never)} accessibilityRole="link">
                   <Text style={styles.linkText}>Apri nel simulatore PAC</Text>
                   <ChevronRight size={16} color={colors.textSecondary} />
@@ -626,6 +779,7 @@ export default function ScalableIntegrationScreen() {
                     {refreshingAlerts ? <ActivityIndicator size="small" color={colors.textSecondary} /> : <RefreshCw size={18} color={colors.text} />}
                   </TouchableOpacity>
                 </View>
+                {alertsRefreshError && <Text style={styles.errorText}>{alertsRefreshError}</Text>}
                 {evaluatedAlerts.map(({ alert, calculation }) => (
                   <View key={alert.id} style={styles.listRow}>
                     <View style={{ flex: 1, minWidth: 0 }}>
@@ -637,6 +791,149 @@ export default function ScalableIntegrationScreen() {
                     <Text style={[styles.status, calculation.statusBadge === 'triggered' && { color: colors.warning }, calculation.statusBadge === 'approaching' && { color: colors.scalable }]}>
                       {calculation.statusLabel}
                     </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+
+            {/* Watchlist Scalable */}
+            {watchlist.length > 0 && (
+              <View style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.cardTitle}>Watchlist Scalable</Text>
+                  <TouchableOpacity
+                    style={styles.iconButton}
+                    onPress={() => refreshWatchlist().catch(() => setNotice({ tone: 'error', text: 'Aggiornamento watchlist non riuscito.' }))}
+                    disabled={refreshingWatchlist}
+                    accessibilityRole="button"
+                    accessibilityLabel="Aggiorna la watchlist da Scalable"
+                  >
+                    {refreshingWatchlist ? <ActivityIndicator size="small" color={colors.textSecondary} /> : <RefreshCw size={18} color={colors.text} />}
+                  </TouchableOpacity>
+                </View>
+                {watchlist.map(item => (
+                  <TouchableOpacity
+                    key={item.isin}
+                    style={styles.listRow}
+                    onPress={() => router.push({ pathname: '/asset/[id]', params: { id: item.isin, symbol: item.isin, name: item.name, currentPrice: item.currentPrice ? String(item.currentPrice) : undefined, currency: item.currency || 'EUR' } } as never)}
+                    accessibilityRole="link"
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.listTitle} numberOfLines={2}>{item.name}</Text>
+                      <Text style={styles.muted}>{item.isin}</Text>
+                    </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.value}>{item.currentPrice ? eur(item.currentPrice) : 'n/d'}</Text>
+                      {typeof item.dailyChangePercent === 'number' && (
+                        <Text style={[styles.muted, { color: item.dailyChangePercent >= 0 ? colors.scalable : colors.negative }]}>
+                          {item.dailyChangePercent >= 0 ? '+' : ''}{formatNumber(item.dailyChangePercent)}%
+                        </Text>
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+
+            {/* Flussi di cassa (Dividendi, Interessi, Imposte) */}
+            {cashEvents && cashEvents.events.length > 0 && (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Movimenti di cassa</Text>
+                <Text style={styles.muted}>Riepilogo da Scalable (dividendi, interessi overnight e imposte).</Text>
+                {cashEvents.dividendsTotal !== 0 && (
+                  <View style={[styles.rowBetween, { marginTop: 10 }]}>
+                    <Text style={styles.body}>Dividendi e distribuzioni</Text>
+                    <Text style={styles.value}>{eur(cashEvents.dividendsTotal)}</Text>
+                  </View>
+                )}
+                {cashEvents.interestTotal !== 0 && (
+                  <View style={[styles.rowBetween, { marginTop: 4 }]}>
+                    <Text style={styles.body}>Interessi accreditati</Text>
+                    <Text style={styles.value}>{eur(cashEvents.interestTotal)}</Text>
+                  </View>
+                )}
+                {cashEvents.taxesTotal !== 0 && (
+                  <View style={[styles.rowBetween, { marginTop: 4 }]}>
+                    <Text style={styles.body}>Imposte trattenute</Text>
+                    <Text style={styles.value}>{eur(cashEvents.taxesTotal)}</Text>
+                  </View>
+                )}
+                {cashEvents.events.slice(0, 4).map(ev => (
+                  <View key={ev.id} style={styles.listRow}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.listTitle} numberOfLines={1}>{ev.description || ev.type}</Text>
+                      <Text style={styles.muted}>{formatDate(ev.date)}{ev.relatedIsin ? ` · ${ev.relatedIsin}` : ''}</Text>
+                    </View>
+                    <Text style={[styles.value, { color: ev.amount >= 0 ? colors.scalable : colors.text }]}>
+                      {ev.amount >= 0 ? '+' : ''}{eur(ev.amount)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+
+            {/* Andamento nativo del deposito Scalable (BrokerPortfolioChart) */}
+            {isConnected && (
+              <View style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.cardTitle}>Andamento deposito Scalable</Text>
+                  <TouchableOpacity
+                    style={styles.iconButton}
+                    onPress={() => loadPortfolioChart().catch(() => setNotice({ tone: 'error', text: 'Impossibile caricare il riepilogo rendimento Scalable.' }))}
+                    disabled={loadingChart}
+                    accessibilityRole="button"
+                    accessibilityLabel="Carica rendimento deposito Scalable"
+                  >
+                    {loadingChart ? <ActivityIndicator size="small" color={colors.textSecondary} /> : <RefreshCw size={18} color={colors.text} />}
+                  </TouchableOpacity>
+                </View>
+                {portfolioChart.length === 0 ? (
+                  <Text style={styles.muted}>Tocca l&apos;icona di aggiornamento per leggere i rendimenti ufficiali calcolati da Scalable per ogni orizzonte.</Text>
+                ) : (
+                  portfolioChart.map((series, idx) => {
+                    const lastPt = series.dataPoints?.[series.dataPoints.length - 1] || series.closingReferencePoint;
+                    const val = lastPt?.valuation !== undefined ? Number(lastPt.valuation) : undefined;
+                    const absRet = lastPt?.absoluteReturn !== undefined ? Number(lastPt.absoluteReturn) : undefined;
+                    return (
+                      <View key={series.timeframe || String(idx)} style={styles.listRow}>
+                        <Text style={styles.listTitle}>{series.timeframe || `Periodo ${idx + 1}`}</Text>
+                        <View style={{ alignItems: 'flex-end' }}>
+                          {typeof absRet === 'number' && !Number.isNaN(absRet) && (
+                            <Text style={[styles.value, { color: absRet >= 0 ? colors.scalable : colors.negative }]}>
+                              {absRet >= 0 ? '+' : ''}{eur(absRet)}
+                            </Text>
+                          )}
+                          {typeof val === 'number' && !Number.isNaN(val) && (
+                            <Text style={styles.muted}>Valore {eur(val)}</Text>
+                          )}
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            )}
+
+            {/* Gruppi Scalable nativi */}
+            {portfolioGroups.length > 0 && (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Gruppi Scalable ({portfolioGroups.length})</Text>
+                <View style={[styles.rowBetween, { marginTop: 6 }]}>
+                  <View style={{ flex: 1, marginRight: 12 }}>
+                    <Text style={styles.settingTitle}>Importa gruppi alla sincronizzazione</Text>
+                    <Text style={styles.muted}>Assegna automaticamente ai titoli i gruppi creati su Scalable.</Text>
+                  </View>
+                  <Switch
+                    {...switchProps(config?.syncPortfolioGroups ?? false)}
+                    onValueChange={v => savePref({ syncPortfolioGroups: v })}
+                    accessibilityLabel="Importa gruppi Scalable alla sincronizzazione"
+                    aria-checked={config?.syncPortfolioGroups ?? false}
+                  />
+                </View>
+                {portfolioGroups.map(g => (
+                  <View key={g.id} style={styles.listRow}>
+                    <Text style={styles.listTitle}>{g.name}</Text>
+                    <Text style={styles.muted}>{plural(g.isins.length, 'titolo', 'titoli')}</Text>
                   </View>
                 ))}
               </View>
