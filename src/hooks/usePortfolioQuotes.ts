@@ -54,6 +54,7 @@ const readScalableQuotes = async (
       regularMarketChangePercent?: number;
       regularMarketChange?: number;
       hasDailyChange?: boolean;
+      marketTime?: string;
       currency?: string;
       updatedAt?: string;
     };
@@ -72,6 +73,8 @@ const readScalableQuotes = async (
           currency: item.currency || 'EUR',
           source: 'scalable',
           hasDailyChange: hasNativeDaily,
+          dailyChangeSource: hasNativeDaily ? 'scalable' : undefined,
+          marketTime: item.marketTime,
         },
       };
     }
@@ -221,7 +224,7 @@ export const usePortfolioQuotes = (
         }
         const change = dailyChanges[sym];
         if (change) {
-          // La percentuale di Yahoo applicata al prezzo Scalable: variazione assoluta per quota
+          // Percentuale applicata al prezzo Scalable: variazione assoluta per quota
           const pct = change.changePercent;
           const absPerShare = q.regularMarketPrice - q.regularMarketPrice / (1 + pct / 100);
           next[sym] = {
@@ -229,7 +232,8 @@ export const usePortfolioQuotes = (
             regularMarketChangePercent: pct,
             regularMarketChange: absPerShare,
             hasDailyChange: true,
-            marketTime: change.marketTime,
+            dailyChangeSource: change.source ?? 'yahoo',
+            marketTime: change.source === 'scalable' ? (change.marketTime || q.marketTime) : (q.marketTime || change.marketTime),
           };
         } else {
           next[sym] = q;
@@ -257,6 +261,9 @@ export const usePortfolioQuotes = (
             ...q,
             source: isScalable ? 'scalable' : 'yahoo',
             hasDailyChange: isScalable ? hasNativeScalableDaily : typeof q.regularMarketChange === 'number',
+            dailyChangeSource: isScalable
+              ? (hasNativeScalableDaily ? 'scalable' : undefined)
+              : (typeof q.regularMarketChange === 'number' ? 'yahoo' : undefined),
           };
         }
       });
@@ -273,7 +280,8 @@ export const usePortfolioQuotes = (
               regularMarketChangePercent: pct,
               regularMarketChange: q.regularMarketPrice - q.regularMarketPrice / (1 + pct / 100),
               hasDailyChange: true,
-              marketTime: change.marketTime || q.marketTime,
+              dailyChangeSource: change.source ?? 'yahoo',
+              marketTime: change.source === 'scalable' ? (change.marketTime || q.marketTime) : (q.marketTime || change.marketTime),
             };
           }
         }

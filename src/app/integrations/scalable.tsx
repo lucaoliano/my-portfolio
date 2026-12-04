@@ -20,7 +20,9 @@ import * as Clipboard from 'expo-clipboard';
 
 import { useAppTheme } from '../../theme/ThemeContext';
 import { ThemeColors, withAlpha } from '../../theme/colors';
-import { auth } from '../../config/firebase';
+import { doc, setDoc } from 'firebase/firestore';
+import { auth, db } from '../../config/firebase';
+import { getUserPreferencesPath } from '../../constants/collections';
 import {
   testScalableMcpConnection,
   saveScalableConfig,
@@ -34,6 +36,7 @@ import {
   ScalableDeviceAuthSession,
   DEFAULT_SCALABLE_MCP_URL,
 } from '../../services/scalableMcp';
+import { ScalableQuoteSource } from '../../services/yahooFinance';
 import { ScalableSavingsPlanCosts } from '../../types';
 import { formatNumber, formatDate, parseLocalNumber, formatInputNumber } from '../../utils/formatters';
 import { useScalableConfig } from '../../hooks/useScalableConfig';
@@ -106,8 +109,9 @@ export default function ScalableIntegrationScreen() {
     loadingChart,
     loadPortfolioChart,
   } = useScalableExtras(userId);
-  const { transactions, quotesState } = usePortfolioOverview(userId);
+  const { transactions, quotesState, settings } = usePortfolioOverview(userId);
   const { taxReport } = useScalableTaxReport(userId, transactions);
+  const currentQuoteSource: ScalableQuoteSource = settings?.scalableQuoteSource || 'CONSOLIDATED';
 
   const [expandedPlanCosts, setExpandedPlanCosts] = useState<Record<string, ScalableSavingsPlanCosts | null>>({});
   const [loadingPlanCostId, setLoadingPlanCostId] = useState<string | null>(null);
@@ -297,6 +301,17 @@ export default function ScalableIntegrationScreen() {
       await saveScalableConfig(userId, prefs);
     } catch (err) {
       console.error('Errore salvataggio preferenze Scalable:', err);
+      setNotice({ tone: 'error', text: 'Preferenza non salvata: riprova.' });
+    }
+  };
+
+  const saveQuoteSource = async (source: ScalableQuoteSource) => {
+    if (!userId || source === currentQuoteSource) return;
+    try {
+      await setDoc(doc(db, getUserPreferencesPath(userId)), { scalableQuoteSource: source }, { merge: true });
+      setNotice({ tone: 'info', text: 'Piazza quotazioni aggiornata: tocca "Sincronizza ora" per aggiornare subito i prezzi.' });
+    } catch (err) {
+      console.error('Errore salvataggio fonte quotazioni:', err);
       setNotice({ tone: 'error', text: 'Preferenza non salvata: riprova.' });
     }
   };
@@ -583,6 +598,33 @@ export default function ScalableIntegrationScreen() {
                   </View>
                 </View>
               )}
+              <View style={styles.settingRow}>
+                <Text style={styles.settingTitle}>Piazza quotazioni titoli</Text>
+                <Text style={styles.muted}>Scegli da quale sede Scalable leggere i prezzi dei singoli titoli (i totali deposito restano ufficiali Scalable).</Text>
+                <View style={styles.chips} accessibilityRole="radiogroup" aria-label="Piazza quotazioni Scalable">
+                  {(
+                    [
+                      { key: 'CONSOLIDATED', label: 'Consolidato' },
+                      { key: 'SEIX', label: 'EIX' },
+                      { key: 'MUNC', label: 'Gettex' },
+                      { key: 'XVES', label: 'Xetra' },
+                    ] as const
+                  ).map(opt => {
+                    const selected = currentQuoteSource === opt.key;
+                    return (
+                      <TouchableOpacity
+                        key={opt.key}
+                        style={[styles.chip, selected && styles.chipActive]}
+                        onPress={() => saveQuoteSource(opt.key)}
+                        accessibilityRole="radio"
+                        aria-checked={selected}
+                      >
+                        <Text style={[styles.chipText, selected && styles.chipTextActive]}>{opt.label}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
             </View>
 
             {/* Liquidità */}

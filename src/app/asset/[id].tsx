@@ -121,13 +121,21 @@ export const AssetDetailsScreen = () => {
             currency: q.currency || 'EUR',
             fromQuotes: true,
           });
+          const hasNativeDaily = q.hasDailyChange === true || typeof q.regularMarketChangePercent === 'number';
           setLiveQuote(prev => ({
             symbol: effectiveSymbol,
             shortName: q.shortName || prev?.shortName || effectiveSymbol,
             longName: q.longName || prev?.longName || effectiveSymbol,
             regularMarketPrice: Number(q.regularMarketPrice),
-            regularMarketChangePercent: prev?.regularMarketChangePercent ?? 0,
-            regularMarketChange: prev?.regularMarketChange ?? 0,
+            regularMarketChangePercent: typeof q.regularMarketChangePercent === 'number'
+              ? q.regularMarketChangePercent
+              : (prev?.regularMarketChangePercent ?? 0),
+            regularMarketChange: typeof q.regularMarketChange === 'number'
+              ? q.regularMarketChange
+              : (prev?.regularMarketChange ?? 0),
+            hasDailyChange: hasNativeDaily || prev?.hasDailyChange,
+            dailyChangeSource: hasNativeDaily ? 'scalable' : prev?.dailyChangeSource,
+            marketTime: q.marketTime || prev?.marketTime,
             currency: q.currency || 'EUR',
             source: 'scalable',
           }));
@@ -376,6 +384,8 @@ export const AssetDetailsScreen = () => {
       {transactions.length > 0 && (
         <AssetPriceChart
           priceKey={chartKey}
+          isin={assetIsin}
+          scalableConnected={isScalableConnected}
           currentPrice={hasRealPrice ? numericCurrentPrice : null}
           currencySymbol={currencySymbol}
           averagePrice={totalQuantity > 0 && averagePrice > 0 ? averagePrice : null}

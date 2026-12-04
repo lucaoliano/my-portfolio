@@ -1,10 +1,12 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useTransactions } from './useTransactions';
 import { useAssetCategories } from './useAssetCategories';
 import { useUserSettings, DEFAULT_PORTFOLIO } from './useUserSettings';
 import { useScalableConfig } from './useScalableConfig';
 import { useScalableSavingsPlans } from './useScalableSavingsPlans';
+import { useScalablePortfolioChart } from './useScalableExtras';
 import { usePortfolioQuotes } from './usePortfolioQuotes';
+import { fetchScalablePortfolioChart } from '../services/scalableMcp';
 import { calculatePortfolioAggregation } from '../utils/portfolioAggregator';
 import { calculatePortfolioHealthCheck } from '../utils/portfolioHealthCheck';
 import { ScalableInterestPlanId } from '../utils/cashInterest';
@@ -57,9 +59,39 @@ export const usePortfolioOverview = (
   // undefined = tasso mai impostato dall'utente: la UI non deve mostrarne uno inventato
   const configuredInterestRate = scalableConfig?.interestRate;
   const includeCashInTotal = scalableConfig?.includeCashInTotal ?? false;
+  const scalableChartDoc = useScalablePortfolioChart(userId);
+  const lastChartFetchRef = useRef<{ userId?: string; at: number }>({ at: 0 });
 
   // Un titolo per simbolo, calcolato su tutte le transazioni filtrate
   const allAssets = aggregation.globalAssets;
+
+  const hasNonScalableOpen = useMemo(() => {
+    const openSymbols = new Set(allAssets.map(a => a.symbol));
+    return filteredTransactions.some(t => openSymbols.has(t.symbol) && t.source !== 'scalable_mcp');
+  }, [allAssets, filteredTransactions]);
+
+  const useNativeScalableTotals = Boolean(
+    isScalableConnected &&
+    isScalablePortfolio &&
+    allAssets.length > 0 &&
+    !hasNonScalableOpen &&
+    scalableChartDoc?.series &&
+    scalableChartDoc.series.length > 0 &&
+    (!scalableConfig?.selectedPortfolioId || !scalableChartDoc.portfolioId || scalableChartDoc.portfolioId === scalableConfig.selectedPortfolioId)
+  );
+
+  // Se i prezzi si aggiornano dopo >5 min senza sync completo, rinfresca anche la serie ufficiale del deposito Scalable
+  useEffect(() => {
+    if (!userId || !isScalableConnected || !isScalablePortfolio || hasNonScalableOpen || options?.deferInitialQuotes) return;
+    const updatedMs = scalableChartDoc?.updatedAt ? new Date(scalableChartDoc.updatedAt).getTime() : 0;
+    const now = Date.now();
+    const stale = !updatedMs || (now - updatedMs) >= 5 * 60 * 1000;
+    const cooledDown = lastChartFetchRef.current.userId !== userId || (now - lastChartFetchRef.current.at) >= 5 * 60 * 1000;
+    if (stale && cooledDown) {
+      lastChartFetchRef.current = { userId, at: now };
+      fetchScalablePortfolioChart().catch(() => {});
+    }
+  }, [userId, isScalableConnected, isScalablePortfolio, hasNonScalableOpen, scalableChartDoc?.updatedAt, quotesState.updatedAt, options?.deferInitialQuotes]);
 
   const healthCheck = useMemo(
     () => calculatePortfolioHealthCheck(
@@ -95,6 +127,8 @@ export const usePortfolioOverview = (
     quotesState,
     aggregation,
     allAssets,
+    scalablePortfolioSeries: scalableChartDoc?.series ?? null,
+    useNativeScalableTotals,
     healthCheck,
     isInitialLoading,
   };

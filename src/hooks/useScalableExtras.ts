@@ -11,13 +11,40 @@ import {
 } from '../types';
 import { fetchScalablePortfolioChart, fetchScalableWatchlist } from '../services/scalableMcp';
 
+export interface ScalablePortfolioChartDoc {
+  portfolioId?: string | null;
+  series?: ScalablePortfolioChartSeries[];
+  updatedAt?: string;
+}
+
+export const useScalablePortfolioChart = (userId: string | undefined) => {
+  const [chartDoc, setChartDoc] = useState<ScalablePortfolioChartDoc | null>(null);
+
+  useEffect(() => {
+    if (!userId) {
+      const t = setTimeout(() => setChartDoc(null), 0);
+      return () => clearTimeout(t);
+    }
+    return onSnapshot(
+      doc(db, `portfolios/${userId}/settings/scalable_portfolio_chart`),
+      (snap) => {
+        setChartDoc(snap.exists() ? (snap.data() as ScalablePortfolioChartDoc) : null);
+      },
+      (err) => console.warn('Error listening to Scalable portfolio chart:', err),
+    );
+  }, [userId]);
+
+  return chartDoc;
+};
+
 export const useScalableExtras = (userId: string | undefined) => {
   const [watchlist, setWatchlist] = useState<ScalableWatchlistItem[]>([]);
   const [refreshingWatchlist, setRefreshingWatchlist] = useState(false);
   const [portfolioGroups, setPortfolioGroups] = useState<ScalablePortfolioGroup[]>([]);
   const [cashEvents, setCashEvents] = useState<ScalableCashEventsDoc | null>(null);
-  const [portfolioChart, setPortfolioChart] = useState<ScalablePortfolioChartSeries[]>([]);
+  const [manualPortfolioChart, setManualPortfolioChart] = useState<ScalablePortfolioChartSeries[] | null>(null);
   const [loadingChart, setLoadingChart] = useState(false);
+  const chartDoc = useScalablePortfolioChart(userId);
 
   useEffect(() => {
     if (!userId) {
@@ -25,7 +52,7 @@ export const useScalableExtras = (userId: string | undefined) => {
         setWatchlist([]);
         setPortfolioGroups([]);
         setCashEvents(null);
-        setPortfolioChart([]);
+        setManualPortfolioChart(null);
       }, 0);
       return () => clearTimeout(t);
     }
@@ -77,11 +104,13 @@ export const useScalableExtras = (userId: string | undefined) => {
     setLoadingChart(true);
     try {
       const series = await fetchScalablePortfolioChart();
-      setPortfolioChart(series);
+      setManualPortfolioChart(series);
     } finally {
       setLoadingChart(false);
     }
   }, [userId]);
+
+  const portfolioChart = manualPortfolioChart ?? chartDoc?.series ?? [];
 
   return {
     watchlist,

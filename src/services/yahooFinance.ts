@@ -9,9 +9,11 @@ export interface YahooQuote {
   regularMarketChangePercent: number;
   regularMarketChange: number;
   currency: string;
-  /** Da dove arriva il prezzo: le quotazioni Scalable non hanno la variazione giornaliera. */
+  /** Da dove arriva il prezzo. */
   source?: 'scalable' | 'yahoo';
   hasDailyChange?: boolean;
+  /** Da dove arriva la variazione giornaliera (es. 'yahoo' se stimata per un titolo Scalable senza ONE_DAY) */
+  dailyChangeSource?: 'scalable' | 'yahoo';
   /** Ora dell'ultimo prezzo di mercato, se nota */
   marketTime?: string;
 }
@@ -20,6 +22,7 @@ export interface DailyChange {
   changePercent: number;
   yahooSymbol: string;
   marketTime?: string;
+  source?: 'scalable' | 'yahoo';
 }
 
 /**
@@ -124,7 +127,27 @@ export const getHistoricalQuote = async (symbol: string, date: string): Promise<
 
 export interface WeeklySeries {
   currency: string | null;
+  source?: 'scalable' | 'yahoo';
   points: { date: string; close: number }[];
+}
+
+export type CandleRangeKey = '1G' | '1S' | '1M' | 'YTD' | '1A' | 'MAX';
+export type ScalableQuoteSource = 'CONSOLIDATED' | 'MUNC' | 'SEIX' | 'XVES';
+
+export interface CandlePoint {
+  time: string;
+  endTime: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export interface CandlesticksSeries {
+  source: 'scalable' | 'yahoo' | null;
+  quoteSource: ScalableQuoteSource | null;
+  currency: string | null;
+  candles: CandlePoint[];
 }
 
 /** Chiusure settimanali dal giorno indicato (ticker, ISIN o cambi "USDEUR=X"). */
@@ -132,4 +155,22 @@ export const getWeeklyCloses = async (symbols: string[], from: string, interval:
   const fn = httpsCallable(functions, 'getWeeklyCloses');
   const res = await fn({ symbols, from, interval });
   return ((res.data as { series?: Record<string, WeeklySeries> })?.series) ?? {};
+};
+
+/** Candele OHLC da Scalable (preferito per ISIN) con fallback Yahoo Finance. */
+export const getAssetCandlesticks = async (
+  symbol: string,
+  isin: string | undefined,
+  range: CandleRangeKey,
+  quoteSource: ScalableQuoteSource = 'CONSOLIDATED'
+): Promise<CandlesticksSeries> => {
+  const fn = httpsCallable(functions, 'getAssetCandlesticks');
+  const res = await fn({ symbol, isin, range, quoteSource });
+  const data = res.data as Partial<CandlesticksSeries> | null;
+  return {
+    source: data?.source ?? null,
+    quoteSource: data?.quoteSource ?? null,
+    currency: data?.currency ?? null,
+    candles: Array.isArray(data?.candles) ? data.candles : [],
+  };
 };

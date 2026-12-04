@@ -101,31 +101,56 @@ export const PortfolioScreen = () => {
     quotesState,
     aggregation,
     allAssets,
+    scalablePortfolioSeries,
+    useNativeScalableTotals,
     healthCheck,
     isInitialLoading,
   } = usePortfolioOverview(userId, selectedPortfolioId, { deferInitialQuotes: !autoSyncSettled });
   const { alerts: scalableAlerts } = useScalablePriceAlerts(userId);
   const { quotes, refreshing, error: quotesError, updatedAt: quotesUpdatedAt, refresh: refreshQuotes } = quotesState;
 
+  const nativeOneDay = useMemo(() => {
+    if (!useNativeScalableTotals || !scalablePortfolioSeries) return null;
+    const s = scalablePortfolioSeries.find(item =>
+      ['ONE_DAY', 'INTRADAY', 'DAY'].includes(String(item.timeframe || '').toUpperCase())
+    );
+    if (!s) return null;
+    const lastPt = s.dataPoints?.[s.dataPoints.length - 1] || s.closingReferencePoint;
+    const valuation = Number(lastPt?.valuation);
+    const dailyChange = Number(lastPt?.absoluteReturn);
+    if (!Number.isFinite(valuation) || valuation <= 0 || !Number.isFinite(dailyChange)) return null;
+    const refVal = Number(s.closingReferencePoint?.valuation);
+    const baseVal = Number.isFinite(refVal) && refVal > 0 ? refVal : (valuation - dailyChange);
+    const dailyChangePercent = baseVal > 0 ? (dailyChange / baseVal) * 100 : 0;
+    return {
+      valuation,
+      dailyChange,
+      dailyChangePercent,
+      marketTime: lastPt?.timestampUtc?.time || null,
+    };
+  }, [useNativeScalableTotals, scalablePortfolioSeries]);
+
+  const effectiveTotalValue = nativeOneDay ? nativeOneDay.valuation : aggregation.globalTotalValue;
+
   const isSubPortfolio = selectedPortfolioId !== 'all' && (portfolios?.length || 0) > 1;
   // Fotografia del giorno per lo storico: solo con prezzi freschi e per la vista globale (non per singoli sottoportafogli)
   const historySnapshot = useMemo<HistorySnapshot | null>(() => {
     if (isSubPortfolio) return null;
-    if (isInitialLoading || quotesError || !quotesUpdatedAt || aggregation.globalTotalValue <= 0) return null;
+    if (isInitialLoading || quotesError || !quotesUpdatedAt || effectiveTotalValue <= 0) return null;
     return {
-      invested: aggregation.globalTotalValue,
+      invested: effectiveTotalValue,
       costBasis: aggregation.globalInvested,
       cash: scalableCash,
       complete: aggregation.missingPriceSymbols.length === 0 && aggregation.fxMissingSymbols.length === 0,
     };
-  }, [isSubPortfolio, isInitialLoading, quotesError, quotesUpdatedAt, aggregation, scalableCash]);
+  }, [isSubPortfolio, isInitialLoading, quotesError, quotesUpdatedAt, effectiveTotalValue, aggregation.globalInvested, aggregation.missingPriceSymbols.length, aggregation.fxMissingSymbols.length, scalableCash]);
   // Prezzo attuale in euro per quota, per chiave di prezzo: raccorda storico ricostruito e rendimento per periodo
   const nowEurByKey = useMemo(() => nowEurByPriceKey(aggregation.globalAssets, transactions), [aggregation.globalAssets, transactions]);
   // L'ultimo punto del grafico è lo stesso numero mostrato in alto, anche con prezzi non freschi
   // (solo il salvataggio nello storico aspetta prezzi aggiornati)
   const trendLive = useMemo(
-    () => (isInitialLoading || aggregation.globalTotalValue <= 0 ? null : { invested: aggregation.globalTotalValue, costBasis: aggregation.globalInvested }),
-    [isInitialLoading, aggregation.globalTotalValue, aggregation.globalInvested]
+    () => (isInitialLoading || effectiveTotalValue <= 0 ? null : { invested: effectiveTotalValue, costBasis: aggregation.globalInvested }),
+    [isInitialLoading, effectiveTotalValue, aggregation.globalInvested]
   );
   const historyPoints = usePortfolioHistory(userId, historySnapshot, transactions, nowEurByKey, {
     isSubPortfolio,
@@ -341,21 +366,30 @@ export const PortfolioScreen = () => {
 
   const {
     groupedData,
-    globalTotalValue,
-    globalPL,
-    globalPLPercent,
-    globalDailyChange,
-    globalDailyChangePercent,
+    globalInvested,
     globalAnnualizedReturn,
     globalIsAnnualizedExtrapolated,
     missingPriceSymbols,
     fxMissingSymbols,
-    globalDailyCoverage,
     hasExtrapolatedAnnualized,
-    globalDailyEstimated,
-    latestMarketTime,
     oldestMarketTime,
   } = aggregation;
+
+  const globalTotalValue = effectiveTotalValue;
+  const globalPL = nativeOneDay ? (effectiveTotalValue - globalInvested) : aggregation.globalPL;
+  const globalPLPercent = nativeOneDay
+    ? (globalInvested > 0 ? (globalPL / globalInvested) * 100 : 0)
+    : aggregation.globalPLPercent;
+  const globalDailyChange = nativeOneDay ? nativeOneDay.dailyChange : aggregation.globalDailyChange;
+  const globalDailyChangePercent = nativeOneDay ? nativeOneDay.dailyChangePercent : aggregation.globalDailyChangePercent;
+  const globalDailyCoverage = nativeOneDay
+    ? { withData: aggregation.globalDailyCoverage.total, total: aggregation.globalDailyCoverage.total }
+    : aggregation.globalDailyCoverage;
+  const globalDailyEstimated = nativeOneDay ? false : aggregation.globalDailyEstimated;
+  const latestMarketTime =
+    nativeOneDay?.marketTime && (!aggregation.latestMarketTime || nativeOneDay.marketTime > aggregation.latestMarketTime)
+      ? nativeOneDay.marketTime
+      : aggregation.latestMarketTime;
 
   const displayTotalValue = (includeCashInTotal && scalableCash > 0)
     ? (globalTotalValue + scalableCash)
@@ -551,26 +585,58 @@ export const PortfolioScreen = () => {
   const periodLine = activePeriod ? (() => {
     const label = activePeriod.spoken.charAt(0).toUpperCase() + activePeriod.spoken.slice(1);
     const r = periodResults?.portfolio;
+    const scalableTfMap: Record<ScalablePeriodKey, string> = {
+      '1S': 'ONE_WEEK',
+      '1M': 'ONE_MONTH',
+      'YTD': 'YEAR_TO_DATE',
+      '1A': 'ONE_YEAR',
+      'MAX': 'MAX',
+    };
+    const nativeSeries = useNativeScalableTotals && scalablePortfolioSeries
+      ? scalablePortfolioSeries.find(s => String(s.timeframe || '').toUpperCase() === scalableTfMap[activePeriod.key])
+      : undefined;
+    const nativeLastPt = nativeSeries?.dataPoints?.[nativeSeries.dataPoints.length - 1] || nativeSeries?.closingReferencePoint;
+    const nativeGain = nativeLastPt?.absoluteReturn !== undefined ? Number(nativeLastPt.absoluteReturn) : NaN;
+    const hasNativeGain = Number.isFinite(nativeGain);
+    const displayGain = hasNativeGain ? nativeGain : (r?.gain ?? 0);
+    const displayPercent = r?.percent ?? null;
+
+    const seriesSources = periodSeries
+      ? Object.values(periodSeries).map(s => s.source).filter((s): s is 'scalable' | 'yahoo' => Boolean(s))
+      : [];
+    const hasScalableSeries = seriesSources.includes('scalable');
+    const hasYahooSeries = seriesSources.includes('yahoo');
+    const sourceFootnote = hasNativeGain
+      ? (displayPercent !== null
+        ? 'Guadagno ufficiale del deposito Scalable. Percentuale ponderata per il tempo.'
+        : 'Guadagno ufficiale del deposito Scalable.')
+      : hasScalableSeries && !hasYahooSeries
+        ? 'Rendimento ponderato per il tempo: acquisti e vendite non lo alterano. Prezzi storici Scalable.'
+        : hasScalableSeries && hasYahooSeries
+          ? 'Rendimento ponderato per il tempo: acquisti e vendite non lo alterano. Prezzi storici Scalable (Yahoo dove assenti).'
+          : 'Rendimento ponderato per il tempo: acquisti e vendite non lo alterano. Prezzi storici Yahoo Finance.';
+
     return (
       <View style={{ marginTop: 4 }}>
         <Text style={[styles.secondaryMetrics, styles.secondaryMetricsLarge]}>
           <Text style={styles.metricSeparator}>{label} </Text>
-          {!periodResults ? (
+          {!hasNativeGain && !periodResults ? (
             <Text style={styles.metricSeparator}>{periodError ? 'n/d: prezzi storici non raggiungibili' : periodLoading ? 'calcolo in corso…' : '…'}</Text>
-          ) : !r || r.percent === null ? (
+          ) : !hasNativeGain && (!r || displayPercent === null) ? (
             <Text style={styles.metricSeparator}>n/d</Text>
           ) : (
             <>
-              <Text style={{ color: r.gain >= 0 ? colors.positive : colors.negative }}>
-                {formatSignedCurrency(r.gain)} ({signedPercent(r.percent)})
+              <Text style={{ color: displayGain >= 0 ? colors.positive : colors.negative }}>
+                {formatSignedCurrency(displayGain)}
+                {displayPercent !== null ? ` (${signedPercent(displayPercent)})` : ''}
               </Text>
-              {r.coverage.withData < r.coverage.total && (
+              {!hasNativeGain && r && r.coverage.withData < r.coverage.total && (
                 <Text style={styles.metricSeparator}> su {r.coverage.withData} di {r.coverage.total} titoli</Text>
               )}
             </>
           )}
         </Text>
-        <Text style={styles.footnote}>Rendimento ponderato per il tempo: acquisti e vendite non lo alterano. Prezzi storici Yahoo Finance.</Text>
+        <Text style={styles.footnote}>{sourceFootnote}</Text>
       </View>
     );
   })() : null;

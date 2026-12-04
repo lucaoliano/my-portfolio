@@ -114,6 +114,7 @@ export interface UserSettings {
   defaultGroup: string;
   portfolios?: Portfolio[];
   defaultPortfolioId?: string;
+  scalableQuoteSource?: 'CONSOLIDATED' | 'MUNC' | 'SEIX' | 'XVES';
 }
 
 export interface ScalableFixedTermAccount {

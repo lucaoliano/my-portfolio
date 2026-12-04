@@ -11,6 +11,7 @@ import { YahooQuote } from '../src/services/yahooFinance';
 import { buildBackfill, backfillSymbols, buildDailyBackfill, missingWeekdays } from '../src/utils/historyBackfill';
 import { computePeriodPerformance, periodStart } from '../src/utils/periodPerformance';
 import { estimateWealthTax } from '../src/utils/wealthTax';
+import { bucketCandles, scaleCandles } from '../src/utils/candlesticks';
 let fails = 0;
 const eq = (label: string, got: unknown, exp: unknown) => { const ok = JSON.stringify(got) === JSON.stringify(exp); if (!ok) fails++; console.log(ok ? 'OK  ' : 'FAIL', label, ok ? '' : `got ${JSON.stringify(got)} exp ${JSON.stringify(exp)}`); };
 const tx = (o: Partial<Transaction>): Transaction => ({ symbol: 'X', name: 'Acme SpA', quantity: 1, purchasePrice: 1, date: '2025-01-01', type: 'BUY', ...o });
@@ -201,5 +202,49 @@ eq('wealth tax closed position', [wt.lines[0].days, r2(wt.total), wt.missing], [
 wt = estimateWealthTax([tx({symbol:'B',name:'Beta',quantity:1,purchasePrice:10,date:'2024-01-01'})], 2025, () => null, 6000);
 eq('wealth tax cash and missing', [wt.total, wt.missing], [34.2, ['Beta']]);
 eq('wealth tax cash under threshold', estimateWealthTax([], 2025, () => null, 4000).total, 0);
+// Candlesticks: Scalable non viene riscalato; Yahoo viene allineato al prezzo attuale mantenendo OHLC; bucketing preserva O/H/L/C
+const sampleCandles = [
+  { time: '2026-01-01T00:00:00Z', endTime: '2026-01-01T23:59:00Z', open: 10, high: 14, low: 9, close: 12 },
+  { time: '2026-01-02T00:00:00Z', endTime: '2026-01-02T23:59:00Z', open: 12, high: 16, low: 11, close: 15 },
+  { time: '2026-01-03T00:00:00Z', endTime: '2026-01-03T23:59:00Z', open: 15, high: 15, low: 10, close: 11 },
+  { time: '2026-01-04T00:00:00Z', endTime: '2026-01-04T23:59:00Z', open: 11, high: 20, low: 11, close: 18 },
+];
+eq('candlesticks scalable untouched', scaleCandles(sampleCandles, 36, 'scalable')[3].close, 18);
+eq('candlesticks yahoo scaled', scaleCandles(sampleCandles, 36, 'yahoo').map(bar => bar.close), [24, 30, 22, 36]);
+eq(
+  'candlesticks bucketing preserves OHLC',
+  bucketCandles(sampleCandles, 2),
+  [
+    { time: '2026-01-01T00:00:00Z', endTime: '2026-01-02T23:59:00Z', open: 10, high: 16, low: 9, close: 15 },
+    { time: '2026-01-03T00:00:00Z', endTime: '2026-01-04T23:59:00Z', open: 15, high: 20, low: 10, close: 18 },
+  ]
+);
+// Scalable dailyChangeEstimated: true solo se la variazione viene stimata via Yahoo
+const scNativeAgg = calculatePortfolioAggregation(
+  [tx({ symbol: 'IE00X', isin: 'IE00X', source: 'scalable_mcp', quantity: 2, purchasePrice: 90 })],
+  {
+    IE00X: {
+      symbol: 'IE00X', shortName: 'X', longName: 'X', regularMarketPrice: 100,
+      regularMarketChange: -2, regularMarketChangePercent: -1.96, currency: 'EUR',
+      source: 'scalable', hasDailyChange: true, dailyChangeSource: 'scalable',
+    },
+  },
+  {},
+  null
+);
+eq('scalable native daily not estimated', [scNativeAgg.globalDailyEstimated, scNativeAgg.globalDailyChange], [false, -4]);
+const scYahooAgg = calculatePortfolioAggregation(
+  [tx({ symbol: 'IE00X', isin: 'IE00X', source: 'scalable_mcp', quantity: 2, purchasePrice: 90 })],
+  {
+    IE00X: {
+      symbol: 'IE00X', shortName: 'X', longName: 'X', regularMarketPrice: 100,
+      regularMarketChange: -2, regularMarketChangePercent: -1.96, currency: 'EUR',
+      source: 'scalable', hasDailyChange: true, dailyChangeSource: 'yahoo',
+    },
+  },
+  {},
+  null
+);
+eq('scalable yahoo fallback daily marked estimated', [scYahooAgg.globalDailyEstimated, scYahooAgg.globalDailyChange], [true, -4]);
 console.log(fails ? `${fails} FAIL` : 'ALL OK');
 if (fails) process.exit(1);

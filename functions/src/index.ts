@@ -1,5 +1,5 @@
 import { getApps, initializeApp } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
+import { Firestore, getFirestore } from "firebase-admin/firestore";
 import { onCall, HttpsError, CallableRequest } from "firebase-functions/v2/https";
 import { setGlobalOptions } from "firebase-functions/v2";
 import YahooFinance from "yahoo-finance2";
@@ -33,8 +33,12 @@ import {
   getScalableChart,
   fetchScalableSecurityQuotes,
   fetchScalableIsinSeries,
+  fetchScalableCandlesticks,
+  ScalableCandlestickTimeFrame,
+  ScalableQuoteSource,
   resolveScalableSessionContext,
   searchScalableSecurities,
+  readUserScalableQuoteSource,
 } from "./scalableMcp.js";
 
 export {
@@ -176,6 +180,7 @@ export const getQuotes = onCall(async (request: CallableRequest<{ symbols?: stri
       regularMarketChangePercent?: number;
       regularMarketChange?: number;
       hasDailyChange?: boolean;
+      marketTime?: string;
       currency?: string;
       updatedAt?: string;
     }> = {};
@@ -204,6 +209,7 @@ export const getQuotes = onCall(async (request: CallableRequest<{ symbols?: stri
           hasDailyChange: sq.hasDailyChange === true || typeof sq.regularMarketChangePercent === "number",
           currency: sq.currency || "EUR",
           source: "scalable",
+          ...(sq.marketTime ? { marketTime: sq.marketTime } : {}),
         });
       } else {
         missingSymbols.push(sym);
@@ -213,32 +219,7 @@ export const getQuotes = onCall(async (request: CallableRequest<{ symbols?: stri
     // 2. For missing/stale symbols, try Scalable live BrokerQuote by ISIN first
     const yahooMissingSymbols: string[] = [];
     if (missingSymbols.length > 0) {
-      const nonFxMissing = missingSymbols.filter((s) => !/=X$/i.test(s));
-      const symbolToIsin = new Map<string, string>();
-      for (const sym of nonFxMissing) {
-        if (ISIN_PATTERN.test(sym)) symbolToIsin.set(sym, sym);
-      }
-
-      const needIsinLookup = nonFxMissing.filter((s) => !symbolToIsin.has(s));
-      if (needIsinLookup.length > 0) {
-        try {
-          const txCol = db.collection(`portfolios/${userId}/transactions`);
-          for (let i = 0; i < needIsinLookup.length; i += 30) {
-            const chunk = needIsinLookup.slice(i, i + 30);
-            const txSnap = await txCol.where("symbol", "in", chunk).get();
-            txSnap.forEach((docSnap) => {
-              const d = docSnap.data();
-              const sym = d.symbol as string | undefined;
-              const isin = d.isin as string | undefined;
-              if (sym && isin && ISIN_PATTERN.test(isin) && !symbolToIsin.has(sym)) {
-                symbolToIsin.set(sym, isin);
-              }
-            });
-          }
-        } catch (txErr) {
-          console.warn("Could not inspect transaction ISINs in getQuotes:", txErr);
-        }
-      }
+      const symbolToIsin = await resolveSymbolToIsinMap(userId, db, missingSymbols);
 
       const candidateIsins = Array.from(new Set(symbolToIsin.values()));
       const scalableFetched = candidateIsins.length > 0 ?
@@ -269,8 +250,10 @@ export const getQuotes = onCall(async (request: CallableRequest<{ symbols?: stri
             shortName: sq.shortName,
             longName: sq.longName,
             regularMarketPrice: sq.regularMarketPrice,
-            ...(hasNativeDaily ? { regularMarketChangePercent: sq.regularMarketChangePercent, hasDailyChange: true } : {}),
+            hasDailyChange: hasNativeDaily,
+            ...(hasNativeDaily ? { regularMarketChangePercent: sq.regularMarketChangePercent } : {}),
             ...(sq.regularMarketChange !== undefined ? { regularMarketChange: sq.regularMarketChange } : {}),
+            ...(sq.marketTime ? { marketTime: sq.marketTime } : {}),
             currency: sq.currency,
             updatedAt: nowIso,
           };
@@ -363,7 +346,7 @@ export const getQuotes = onCall(async (request: CallableRequest<{ symbols?: stri
   }
 });
 
-// Endpoint per il recupero del prezzo storico
+// Endpoint per il recupero del prezzo storico (Scalable per primo, poi fallback Yahoo Finance)
 export const getHistoricalPrice = onCall(async (request: CallableRequest<{ symbol?: string; date?: string }>) => {
   const userId = assertAuthorizedRequest(request, "Devi essere autenticato per recuperare il prezzo storico");
 
@@ -382,29 +365,79 @@ export const getHistoricalPrice = onCall(async (request: CallableRequest<{ symbo
       "Servono un simbolo valido (max 24 caratteri) e una data nel formato AAAA-MM-GG.",
     );
   }
-  await enforceRateLimit(getFirestore(), userId, "getHistoricalPrice", { windowMs: 60_000, maxInWindow: 40 });
+  const db = getFirestore();
+  await enforceRateLimit(db, userId, "getHistoricalPrice", { windowMs: 60_000, maxInWindow: 40 });
+
+  const shiftIsoDate = (base: Date, deltaDays: number) => {
+    const d = new Date(base);
+    d.setUTCDate(d.getUTCDate() + deltaDays);
+    return d.toISOString().slice(0, 10);
+  };
+
+  const closeOnYahoo = async (sym: string) => {
+    // Finestra di 5 giorni fino alla data scelta: copre weekend e festività
+    const endDate = shiftIsoDate(parsedDate, 1);
+    const startDate = shiftIsoDate(parsedDate, -4);
+    const rows = await yf.historical(sym, { period1: startDate, period2: endDate });
+    const last = rows && rows.length > 0 ? rows[rows.length - 1] : null;
+    return last ? { close: last.close, date: new Date(last.date).toISOString().slice(0, 10) } : null;
+  };
+
+  const resolveFxToEur = async (currency: string | null): Promise<number | null> => {
+    if (!currency) return null;
+    if (currency === "EUR") return 1;
+    try {
+      const fx = await closeOnYahoo(`${currency}EUR=X`);
+      return fx ? fx.close : null;
+    } catch {
+      return null;
+    }
+  };
 
   try {
-    // Gli ISIN (titoli Scalable) vanno tradotti nel simbolo Yahoo, preferendo le borse in euro
-    const yahooSymbol = ISIN_PATTERN.test(symbol) ? await resolveYahooSymbol(symbol) : symbol;
+    const symbolToIsin = await resolveSymbolToIsinMap(userId, db, [symbol]);
+    const candidateIsin = symbolToIsin.get(symbol) ?? "";
+
+    // 1. Tentativo su Scalable Capital quando è noto un ISIN e la sessione broker è attiva
+    if (candidateIsin) {
+      const scalableSession = await resolveScalableSessionContext(userId, db).catch(() => null);
+      if (scalableSession) {
+        const oneYearAgo = shiftIsoDate(new Date(), -365);
+        const dailyStart = shiftIsoDate(parsedDate, -4);
+        const weeklyStart = shiftIsoDate(parsedDate, -10);
+
+        const tryScalableWindow = async (from: string, interval: "1d" | "1wk") => {
+          const sc = await fetchScalableIsinSeries(userId, db, candidateIsin, from, interval, scalableSession);
+          if (!sc) return null;
+          const upToDate = sc.points.filter((p) => p.date <= date);
+          const last = upToDate[upToDate.length - 1];
+          if (!last || last.close <= 0) return null;
+          return { price: last.close, date: last.date, currency: (sc.currency || "EUR").toUpperCase() };
+        };
+
+        const scPoint =
+          (date >= oneYearAgo ? await tryScalableWindow(dailyStart, "1d") : null) ??
+          (await tryScalableWindow(weeklyStart, "1wk"));
+        if (scPoint) {
+          const fxRateToEur = await resolveFxToEur(scPoint.currency);
+          return {
+            price: scPoint.price,
+            currency: scPoint.currency,
+            priceDate: scPoint.date,
+            fxRateToEur,
+            source: "scalable" as const,
+          };
+        }
+      }
+    }
+
+    // 2. Fallback su Yahoo Finance (traducendo eventuale ISIN nel ticker migliore)
+    const yahooSymbol = ISIN_PATTERN.test(symbol.toUpperCase()) ?
+      await resolveYahooSymbol(symbol.toUpperCase()) :
+      symbol;
     if (!yahooSymbol) return { price: null, currency: null, priceDate: null, fxRateToEur: null };
 
-    const closeOn = async (sym: string) => {
-      // Finestra di 5 giorni fino alla data scelta: copre weekend e festività
-      const targetDate = new Date(`${date}T00:00:00.000Z`);
-      const endDate = new Date(targetDate);
-      endDate.setUTCDate(endDate.getUTCDate() + 1);
-      const startDate = new Date(targetDate);
-      startDate.setUTCDate(startDate.getUTCDate() - 4);
-      const rows = await yf.historical(sym, {
-        period1: startDate.toISOString().split("T")[0],
-        period2: endDate.toISOString().split("T")[0],
-      });
-      const last = rows && rows.length > 0 ? rows[rows.length - 1] : null;
-      return last ? { close: last.close, date: new Date(last.date).toISOString().slice(0, 10) } : null;
-    };
-
-    const close = await closeOn(yahooSymbol);
+    const close = await closeOnYahoo(yahooSymbol);
     if (!close) return { price: null, currency: null, priceDate: null, fxRateToEur: null };
 
     // Valuta di quotazione e cambio verso l'euro dello stesso giorno: il prezzo da solo non basta
@@ -422,16 +455,8 @@ export const getHistoricalPrice = onCall(async (request: CallableRequest<{ symbo
       currency = "GBP";
     }
     currency = currency ? currency.toUpperCase() : null;
-    let fxRateToEur: number | null = currency === "EUR" ? 1 : null;
-    if (currency && currency !== "EUR") {
-      try {
-        const fx = await closeOn(`${currency}EUR=X`);
-        fxRateToEur = fx ? fx.close : null;
-      } catch {
-        fxRateToEur = null;
-      }
-    }
-    return { price, currency, priceDate: close.date, fxRateToEur, yahooSymbol };
+    const fxRateToEur = await resolveFxToEur(currency);
+    return { price, currency, priceDate: close.date, fxRateToEur, yahooSymbol, source: "yahoo" as const };
   } catch (error: unknown) {
     console.error(`Error calling Yahoo Finance historical for ${symbol} on ${date}:`, error instanceof Error ? error.message : String(error));
     throw new HttpsError(
@@ -445,9 +470,47 @@ type DailyChange = {
   changePercent: number;
   yahooSymbol: string;
   marketTime?: string;
+  source: "scalable" | "yahoo";
 };
 
 const ISIN_PATTERN = /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/;
+
+/**
+ * Mappa simboli (ISIN diretti o ticker usati nelle transazioni dell'utente) al rispettivo ISIN.
+ * Le coppie FX (`*=X`) vengono ignorate.
+ */
+async function resolveSymbolToIsinMap(
+  userId: string,
+  db: Firestore,
+  symbols: string[],
+): Promise<Map<string, string>> {
+  const symbolToIsin = new Map<string, string>();
+  const nonFx = Array.from(new Set(symbols)).filter((s) => s && !/=X$/i.test(s));
+  for (const sym of nonFx) {
+    const upper = sym.toUpperCase();
+    if (ISIN_PATTERN.test(upper)) symbolToIsin.set(sym, upper);
+  }
+  const needLookup = nonFx.filter((s) => !symbolToIsin.has(s));
+  if (needLookup.length === 0) return symbolToIsin;
+  try {
+    const txCol = db.collection(`portfolios/${userId}/transactions`);
+    for (let i = 0; i < needLookup.length; i += 30) {
+      const chunk = needLookup.slice(i, i + 30);
+      const txSnap = await txCol.where("symbol", "in", chunk).get();
+      txSnap.forEach((docSnap) => {
+        const d = docSnap.data();
+        const sym = typeof d.symbol === "string" ? d.symbol : "";
+        const isin = typeof d.isin === "string" ? d.isin.trim().toUpperCase() : "";
+        if (sym && isin && ISIN_PATTERN.test(isin) && !symbolToIsin.has(sym)) {
+          symbolToIsin.set(sym, isin);
+        }
+      });
+    }
+  } catch (err) {
+    console.warn("Could not inspect transaction ISINs:", err);
+  }
+  return symbolToIsin;
+}
 // Borse in euro preferite per abbinare l'ISIN a una quotazione Yahoo con la stessa valuta di Scalable
 const EUR_EXCHANGES = ["GER", "FRA", "AMS", "MIL", "PAR", "BRU", "MCE", "LIS", "VIE"];
 
@@ -478,8 +541,8 @@ async function resolveYahooSymbol(isin: string): Promise<string | null> {
 }
 
 /**
- * Variazione percentuale di oggi per i titoli quotati da Scalable, che non la forniscono.
- * Accetta ISIN o ticker; restituisce solo i titoli per cui Yahoo ha un dato.
+ * Variazione percentuale di oggi per ISIN o ticker: prova prima Scalable Capital,
+ * poi ripiega su Yahoo Finance solo per i titoli non coperti o se Scalable non è attivo.
  */
 export const getDailyChanges = onCall(async (request: CallableRequest<{ symbols?: string[] }>) => {
   const userId = assertAuthorizedRequest(request, "Devi essere autenticato per recuperare le variazioni giornaliere");
@@ -487,14 +550,40 @@ export const getDailyChanges = onCall(async (request: CallableRequest<{ symbols?
   if (symbols.length === 0) {
     return { changes: {} };
   }
-  await enforceRateLimit(getFirestore(), userId, "getDailyChanges", { windowMs: 60_000, maxInWindow: 40 });
+  const db = getFirestore();
+  await enforceRateLimit(db, userId, "getDailyChanges", { windowMs: 60_000, maxInWindow: 40 });
+
+  const changes: Record<string, DailyChange> = {};
+  const symbolToIsin = await resolveSymbolToIsinMap(userId, db, symbols);
+  const candidateIsins = Array.from(new Set(symbolToIsin.values()));
+  if (candidateIsins.length > 0) {
+    const scalableFetched: Awaited<ReturnType<typeof fetchScalableSecurityQuotes>> =
+      await fetchScalableSecurityQuotes(userId, db, candidateIsins).catch(() => ({}));
+    for (const sym of symbols) {
+      const isin = symbolToIsin.get(sym);
+      const sq = isin ? scalableFetched[isin] : undefined;
+      if (sq && typeof sq.regularMarketChangePercent === "number") {
+        changes[sym] = {
+          changePercent: sq.regularMarketChangePercent,
+          yahooSymbol: isin || sym,
+          marketTime: sq.marketTime,
+          source: "scalable",
+        };
+      }
+    }
+  }
+
+  const yahooNeeded = symbols.filter((s) => !changes[s]);
+  if (yahooNeeded.length === 0) {
+    return { changes };
+  }
 
   const resolved = await Promise.all(
-    symbols.map(async (s) => [s, ISIN_PATTERN.test(s) ? await resolveYahooSymbol(s) : s] as const),
+    yahooNeeded.map(async (s) => [s, ISIN_PATTERN.test(s) ? await resolveYahooSymbol(s) : s] as const),
   );
   const yahooSymbols = Array.from(new Set(resolved.map(([, y]) => y).filter((y): y is string => !!y)));
   if (yahooSymbols.length === 0) {
-    return { changes: {} };
+    return { changes };
   }
 
   try {
@@ -506,7 +595,6 @@ export const getDailyChanges = onCall(async (request: CallableRequest<{ symbols?
     }>;
     const bySymbol = new Map(list.filter((q) => q?.symbol).map((q) => [q.symbol as string, q]));
 
-    const changes: Record<string, DailyChange> = {};
     for (const [original, yahooSymbol] of resolved) {
       const q = yahooSymbol ? bySymbol.get(yahooSymbol) : undefined;
       if (q && typeof q.regularMarketChangePercent === "number") {
@@ -514,12 +602,16 @@ export const getDailyChanges = onCall(async (request: CallableRequest<{ symbols?
           changePercent: q.regularMarketChangePercent,
           yahooSymbol: yahooSymbol as string,
           marketTime: q.regularMarketTime ? new Date(q.regularMarketTime).toISOString() : undefined,
+          source: "yahoo",
         };
       }
     }
     return { changes };
   } catch (error: unknown) {
     console.error("Error in getDailyChanges:", error instanceof Error ? error.message : String(error));
+    if (Object.keys(changes).length > 0) {
+      return { changes };
+    }
     throw new HttpsError("unavailable", "Variazioni giornaliere non disponibili");
   }
 });
@@ -545,20 +637,25 @@ export const getWeeklyCloses = onCall(async (request: CallableRequest<{ symbols?
 
   const db = getFirestore();
   await enforceRateLimit(db, userId, "getWeeklyCloses", { windowMs: 60_000, maxInWindow: 30 });
-  const hasIsins = symbols.some((s) => ISIN_PATTERN.test(s));
-  const scalableSession = hasIsins ? await resolveScalableSessionContext(userId, db).catch(() => null) : null;
+  const symbolToIsin = await resolveSymbolToIsinMap(userId, db, symbols);
+  const scalableSession = symbolToIsin.size > 0 ?
+    await resolveScalableSessionContext(userId, db).catch(() => null) :
+    null;
 
-  const series: Record<string, { currency: string | null; points: { date: string; close: number }[] }> = {};
+  const series: Record<string, { currency: string | null; source?: "scalable" | "yahoo"; points: { date: string; close: number }[] }> = {};
   await Promise.all(symbols.map(async (sym) => {
     try {
-      if (scalableSession && ISIN_PATTERN.test(sym)) {
-        const scSeries = await fetchScalableIsinSeries(userId, db, sym, period1, interval, scalableSession);
+      const candidateIsin = symbolToIsin.get(sym);
+      if (scalableSession && candidateIsin) {
+        const scSeries = await fetchScalableIsinSeries(userId, db, candidateIsin, period1, interval, scalableSession);
         if (scSeries && scSeries.points.length > 0) {
-          series[sym] = scSeries;
+          series[sym] = { ...scSeries, source: "scalable" };
           return;
         }
       }
-      const yahooSymbol = ISIN_PATTERN.test(sym) ? await resolveYahooSymbol(sym) : sym;
+      const yahooSymbol = ISIN_PATTERN.test(sym.toUpperCase()) ?
+        await resolveYahooSymbol(sym.toUpperCase()) :
+        sym;
       if (!yahooSymbol) return;
       // chart() con la data di fine esplicita: historical() la passa vuota e chart() rifiuta le opzioni
       const result = await yf.chart(yahooSymbol, { period1, period2: new Date(), interval });
@@ -567,6 +664,7 @@ export const getWeeklyCloses = onCall(async (request: CallableRequest<{ symbols?
       const pence = currency === "GBp" || currency === "GBX";
       series[sym] = {
         currency: pence ? "GBP" : currency ? currency.toUpperCase() : null,
+        source: "yahoo",
         points: rows.flatMap((r) => (typeof r.close === "number" && r.close > 0 ?
           [{ date: new Date(r.date).toISOString().slice(0, 10), close: pence ? r.close / 100 : r.close }] :
           [])),
@@ -577,3 +675,146 @@ export const getWeeklyCloses = onCall(async (request: CallableRequest<{ symbols?
   }));
   return { series };
 });
+
+type CandleRangeKey = "1G" | "1S" | "1M" | "YTD" | "1A" | "MAX";
+
+const CANDLE_RANGE_TO_SCALABLE_TF: Record<CandleRangeKey, ScalableCandlestickTimeFrame> = {
+  "1G": "INTRADAY",
+  "1S": "ONE_WEEK",
+  "1M": "ONE_MONTH",
+  "YTD": "YEAR_TO_DATE",
+  "1A": "ONE_YEAR",
+  "MAX": "MAX",
+};
+
+/**
+ * Recupera candele OHLC per un titolo: prova prima Scalable (`candlesticksTimeSeries`),
+ * poi ripiega su Yahoo Finance (`yf.chart`) se Scalable non è collegato o non copre il titolo.
+ */
+export const getAssetCandlesticks = onCall(
+  async (
+    request: CallableRequest<{
+      symbol?: string;
+      isin?: string;
+      range?: CandleRangeKey;
+      quoteSource?: ScalableQuoteSource;
+    }>,
+  ) => {
+    const userId = assertAuthorizedRequest(request, "Devi essere autenticato.");
+    const rawSymbol = typeof request.data?.symbol === "string" ? request.data.symbol.trim() : "";
+    const rawIsin = typeof request.data?.isin === "string" ? request.data.isin.trim().toUpperCase() : "";
+    let candidateIsin = ISIN_PATTERN.test(rawIsin) ?
+      rawIsin :
+      (ISIN_PATTERN.test(rawSymbol.toUpperCase()) ? rawSymbol.toUpperCase() : "");
+
+    if (!rawSymbol && !candidateIsin) {
+      throw new HttpsError("invalid-argument", "Parametro 'symbol' o 'isin' obbligatorio.");
+    }
+    if (rawSymbol.length > 24) {
+      throw new HttpsError("invalid-argument", "Simbolo non valido.");
+    }
+
+    const rangeRaw = request.data?.range || "1M";
+    const range: CandleRangeKey = rangeRaw in CANDLE_RANGE_TO_SCALABLE_TF ? rangeRaw : "1M";
+    const db = getFirestore();
+    await enforceRateLimit(db, userId, "getAssetCandlesticks", { windowMs: 60_000, maxInWindow: 40 });
+    const rawSource = String(request.data?.quoteSource || "").toUpperCase();
+    const quoteSource: ScalableQuoteSource =
+      rawSource === "CONSOLIDATED" || rawSource === "MUNC" || rawSource === "SEIX" || rawSource === "XVES" ?
+        rawSource :
+        await readUserScalableQuoteSource(db, userId);
+    if (!candidateIsin && rawSymbol) {
+      const resolved = await resolveSymbolToIsinMap(userId, db, [rawSymbol]);
+      candidateIsin = resolved.get(rawSymbol) ?? "";
+    }
+
+    if (candidateIsin) {
+      const tf = CANDLE_RANGE_TO_SCALABLE_TF[range];
+      const scCandles = await fetchScalableCandlesticks(userId, db, candidateIsin, tf, quoteSource);
+      if (scCandles && scCandles.candles.length > 0) {
+        return {
+          source: "scalable" as const,
+          quoteSource: scCandles.quoteSource,
+          currency: scCandles.currency,
+          candles: scCandles.candles,
+        };
+      }
+    }
+
+    const lookupTarget = rawSymbol || candidateIsin;
+    const yahooSymbol = ISIN_PATTERN.test(lookupTarget.toUpperCase()) ?
+      await resolveYahooSymbol(lookupTarget.toUpperCase()) :
+      lookupTarget;
+    if (!yahooSymbol) {
+      return { source: null, quoteSource: null, currency: null, candles: [] };
+    }
+
+    const now = new Date();
+    const start = new Date(now);
+    let interval: "15m" | "1d" | "1wk" = "1d";
+    if (range === "1G") {
+      start.setUTCDate(start.getUTCDate() - 2);
+      interval = "15m";
+    } else if (range === "1S") {
+      start.setUTCDate(start.getUTCDate() - 10);
+    } else if (range === "1M") {
+      start.setUTCDate(start.getUTCDate() - 35);
+    } else if (range === "YTD") {
+      start.setUTCMonth(0, 1);
+    } else if (range === "1A") {
+      start.setUTCFullYear(start.getUTCFullYear() - 1);
+    } else {
+      start.setUTCFullYear(start.getUTCFullYear() - 5);
+      interval = "1wk";
+    }
+
+    try {
+      const result = await yf.chart(yahooSymbol, {
+        period1: start.toISOString().slice(0, 10),
+        period2: now,
+        interval,
+      });
+      const rows = result?.quotes ?? [];
+      const rawCurrency: string | null = result?.meta?.currency ?? null;
+      const pence = rawCurrency === "GBp" || rawCurrency === "GBX";
+      const scale = pence ? 0.01 : 1;
+      const currency = pence ? "GBP" : rawCurrency ? rawCurrency.toUpperCase() : null;
+
+      let candles = rows.flatMap((r) => {
+        if (
+          typeof r.open !== "number" || r.open <= 0 ||
+          typeof r.high !== "number" || r.high <= 0 ||
+          typeof r.low !== "number" || r.low <= 0 ||
+          typeof r.close !== "number" || r.close <= 0
+        ) {
+          return [];
+        }
+        const open = r.open * scale;
+        const close = r.close * scale;
+        const high = Math.max(r.high * scale, open, close);
+        const low = Math.min(r.low * scale, open, close);
+        const iso = new Date(r.date).toISOString();
+        return [{ time: iso, endTime: iso, open, high, low, close }];
+      });
+
+      if (range === "1G" && candles.length > 0) {
+        const latestDay = candles[candles.length - 1].time.slice(0, 10);
+        const sameDay = candles.filter((c) => c.time.slice(0, 10) === latestDay);
+        if (sameDay.length >= 2) candles = sameDay;
+      }
+
+      return {
+        source: candles.length > 0 ? ("yahoo" as const) : null,
+        quoteSource: null,
+        currency,
+        candles,
+      };
+    } catch (err) {
+      console.warn(
+        `[getAssetCandlesticks] Yahoo fallback failed for ${yahooSymbol}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      return { source: null, quoteSource: null, currency: null, candles: [] };
+    }
+  },
+);

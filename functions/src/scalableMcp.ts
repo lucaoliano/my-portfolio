@@ -1167,8 +1167,77 @@ async function resolveScalableIds(
   };
 }
 
+export type ScalableQuoteSource = "CONSOLIDATED" | "MUNC" | "SEIX" | "XVES";
+
+const ALLOWED_QUOTE_SOURCES = new Set<ScalableQuoteSource>([
+  "CONSOLIDATED",
+  "MUNC",
+  "SEIX",
+  "XVES",
+]);
+
+export async function readUserScalableQuoteSource(
+  db: Firestore,
+  userId: string,
+): Promise<ScalableQuoteSource> {
+  try {
+    const prefSnap = await db.doc(`portfolios/${userId}/settings/preferences`).get();
+    const raw = String(prefSnap.data()?.scalableQuoteSource || "").toUpperCase() as ScalableQuoteSource;
+    return ALLOWED_QUOTE_SOURCES.has(raw) ? raw : "CONSOLIDATED";
+  } catch {
+    return "CONSOLIDATED";
+  }
+}
+
+async function fetchScalableOneDayFromChart(
+  session: ScalableSessionContext,
+  isin: string,
+  currentPrice: number,
+  userId?: string,
+  db?: Firestore,
+): Promise<{ dailyChangePercent: number; dailyChange: number } | null> {
+  const normalizedIsin = isin.trim().toUpperCase();
+  if (!SCALABLE_ISIN_PATTERN.test(normalizedIsin) || currentPrice <= 0) return null;
+  try {
+    const res = await executeScalableGraphQL(
+      BROKER_CHART_QUERY,
+      { isin: normalizedIsin, timeFrames: ["INTRADAY"], includeYearToDate: false },
+      "BrokerChart",
+      session.keyPair,
+      session.accessToken,
+      session.refreshToken,
+      userId,
+      db,
+      session.idToken,
+      session.sessionId,
+    );
+    session.accessToken = res.currentAccessToken;
+    if (res.currentRefreshToken) session.refreshToken = res.currentRefreshToken;
+    if (res.currentIdToken) session.idToken = res.currentIdToken;
+    if (res.currentSessionId) session.sessionId = res.currentSessionId;
+
+    const seriesList = res.data?.timeSeriesBySecurity || [];
+    const oneDay = seriesList.find((s) => s.timeFrame === "INTRADAY") || seriesList[0];
+    let refClose = Number(oneDay?.closingReferencePoint?.midPrice || 0);
+    if (!Number.isFinite(refClose) || refClose <= 0) {
+      // Fallback: chiusura precedente dalla prima candela o dalla serie settimanale
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const pts = oneDay?.dataPoints || [];
+      const prevPt = [...pts].reverse().find((pt) => (pt.timestampUtc?.time || "").slice(0, 10) < todayKey);
+      const prevPrice = Number(prevPt?.midPrice || 0);
+      if (Number.isFinite(prevPrice) && prevPrice > 0) refClose = prevPrice;
+    }
+    if (!Number.isFinite(refClose) || refClose <= 0) return null;
+    const dailyChange = Math.round((currentPrice - refClose) * 10000) / 10000;
+    const dailyChangePercent = Math.round(((currentPrice - refClose) / refClose) * 100 * 10000) / 10000;
+    return { dailyChangePercent, dailyChange };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Estrae la variazione percentuale giornaliera (ONE_DAY) da quoteTick.performancesByTimeframe.
+ * Estrae la variazione percentuale giornaliera (ONE_DAY / INTRADAY / DAY) da quoteTick.performancesByTimeframe.
  * In Scalable `performance` è un rapporto decimale (es. 0.01 = +1.0%).
  */
 function extractOneDayChange(
@@ -1176,8 +1245,19 @@ function extractOneDayChange(
   midPrice: number,
 ): { dailyChangePercent?: number; dailyChange?: number } {
   if (!Array.isArray(performances) || performances.length === 0) return {};
-  const oneDay = performances.find((p) => String(p.timeframe || "").toUpperCase() === "ONE_DAY");
-  if (!oneDay) return {};
+  const priority = ["ONE_DAY", "INTRADAY", "DAY", "1D"];
+  let oneDay: QuotePerformanceEntry | undefined;
+  for (const tf of priority) {
+    oneDay = performances.find((p) => String(p.timeframe || "").toUpperCase() === tf);
+    if (oneDay) break;
+  }
+  if (!oneDay) {
+    console.log(
+      "[Scalable extractOneDayChange] No daily timeframe in:",
+      performances.map((p) => p.timeframe).join(","),
+    );
+    return {};
+  }
   const perf = Number(oneDay.performance);
   if (!Number.isFinite(perf)) return {};
   const dailyChangePercent = Math.round(perf * 100 * 10000) / 10000;
@@ -1469,6 +1549,8 @@ async function fetchScalablePortfolioViaGraphQL(
   watchlist: ScalableWatchlistItemPayload[];
   portfolioGroups: ScalablePortfolioGroupPayload[];
   taxReport: ScalableTaxReportPayload;
+  portfolioSeries?: NonNullable<NonNullable<ScalableGraphQLResponseData["account"]>["brokerPortfolio"]>["timeseries"];
+  cryptoIsins?: string[];
   cashBalance: number;
   buyingPower?: {
     cashAvailableToInvest?: number;
@@ -1497,6 +1579,7 @@ async function fetchScalablePortfolioViaGraphQL(
     valuation: number;
     dailyChangePercent?: number;
     dailyChange?: number;
+    marketTime?: string;
     currency: string;
     category: string;
     instrumentType: string | null;
@@ -1526,6 +1609,8 @@ async function fetchScalablePortfolioViaGraphQL(
   let currentRefresh = resolved.refreshToken;
   let currentIdToken = resolved.idToken;
   let currentSessionId = resolved.sessionId;
+
+  const quoteSource = (db && userId) ? await readUserScalableQuoteSource(db, userId) : "CONSOLIDATED";
 
   let cashBalance = 0;
   let buyingPowerSummary: {
@@ -1581,7 +1666,7 @@ async function fetchScalablePortfolioViaGraphQL(
   try {
     const res = await executeScalableGraphQL(
       BROKER_HOLDINGS_QUERY,
-      { accountId, portfolioId, includeYearToDate: false, quoteSource: "CONSOLIDATED" },
+      { accountId, portfolioId, includeYearToDate: false, quoteSource },
       "BrokerHoldings",
       keyPair,
       currentToken,
@@ -1895,6 +1980,7 @@ async function fetchScalablePortfolioViaGraphQL(
     valuation: number;
     dailyChangePercent?: number;
     dailyChange?: number;
+    marketTime?: string;
     currency: string;
     category: string;
     instrumentType: string | null;
@@ -1910,10 +1996,32 @@ async function fetchScalablePortfolioViaGraphQL(
     const finalValuation = val > 0 ? val : (qty * currentPrice);
     const curr = (item.quoteTick?.currency || item.portfolioIsinPerformance?.currency || "EUR").toUpperCase();
     const cat = mapScalableInstrumentCategory(item.type);
-    const { dailyChangePercent, dailyChange } = extractOneDayChange(
+    const marketTime = item.quoteTick?.timestampUtc?.time || undefined;
+    let { dailyChangePercent, dailyChange } = extractOneDayChange(
       item.quoteTick?.performancesByTimeframe,
       currentPrice,
     );
+    if (dailyChangePercent === undefined && item.isin && currentPrice > 0) {
+      const chartDaily = await fetchScalableOneDayFromChart(
+        {
+          keyPair,
+          accountId,
+          portfolioId,
+          accessToken: currentToken,
+          refreshToken: currentRefresh,
+          idToken: currentIdToken,
+          sessionId: currentSessionId,
+        },
+        item.isin,
+        currentPrice,
+        userId,
+        db,
+      );
+      if (chartDaily) {
+        dailyChangePercent = chartDaily.dailyChangePercent;
+        dailyChange = chartDaily.dailyChange;
+      }
+    }
 
     if (item.isin) {
       holdings.push({
@@ -1925,6 +2033,7 @@ async function fetchScalablePortfolioViaGraphQL(
         valuation: Math.round(finalValuation * 100) / 100,
         dailyChangePercent,
         dailyChange,
+        marketTime,
         currency: curr,
         category: cat,
         instrumentType: item.type ? String(item.type) : null,
@@ -2216,14 +2325,15 @@ async function fetchScalablePortfolioViaGraphQL(
     console.warn("Scalable FixedTerm query warning:", ftErr);
   }
 
-  // 6b. Fetch Watchlist & Native Portfolio Groups
+  // 6b. Fetch Watchlist, Native Portfolio Groups & Official Portfolio Performance Series
   let watchlist: ScalableWatchlistItemPayload[] = [];
   let portfolioGroups: ScalablePortfolioGroupPayload[] = [];
+  let portfolioSeries: NonNullable<NonNullable<ScalableGraphQLResponseData["account"]>["brokerPortfolio"]>["timeseries"] = [];
   try {
-    const [wlRes, pgRes] = await Promise.all([
+    const [wlRes, pgRes, pcRes] = await Promise.all([
       executeScalableGraphQL(
         BROKER_WATCHLIST_QUERY,
-        { accountId, portfolioId, includeYearToDate: false, quoteSource: "CONSOLIDATED" },
+        { accountId, portfolioId, includeYearToDate: false, quoteSource },
         "BrokerWatchlist",
         keyPair,
         currentToken,
@@ -2237,6 +2347,18 @@ async function fetchScalablePortfolioViaGraphQL(
         BROKER_PORTFOLIO_GROUPS_QUERY,
         { accountId, portfolioId },
         "BrokerPortfolioGroups",
+        keyPair,
+        currentToken,
+        currentRefresh,
+        userId,
+        db,
+        currentIdToken,
+        currentSessionId,
+      ).catch(() => null),
+      executeScalableGraphQL(
+        BROKER_PORTFOLIO_CHART_QUERY,
+        { accountId, portfolioId },
+        "BrokerPortfolioChart",
         keyPair,
         currentToken,
         currentRefresh,
@@ -2260,12 +2382,30 @@ async function fetchScalablePortfolioViaGraphQL(
       if (pgRes.currentSessionId) currentSessionId = pgRes.currentSessionId;
       if (pgRes.data) portfolioGroups = parsePortfolioGroupsFromBrokerData(pgRes.data);
     }
+    if (pcRes) {
+      currentToken = pcRes.currentAccessToken;
+      if (pcRes.currentRefreshToken) currentRefresh = pcRes.currentRefreshToken;
+      if (pcRes.currentIdToken) currentIdToken = pcRes.currentIdToken;
+      if (pcRes.currentSessionId) currentSessionId = pcRes.currentSessionId;
+      portfolioSeries = pcRes.data?.account?.brokerPortfolio?.timeseries || [];
+      console.log(
+        "[Scalable PortfolioChart] timeframes:",
+        portfolioSeries.map((s) => s.timeframe || "?").join(",") || "none",
+      );
+    }
   } catch (extraErr) {
     console.warn("Scalable Watchlist/Groups query warning:", extraErr);
   }
 
   // 7. Calculate Tax Report
   const taxReport = calculateTaxReportFromTransactions(transactions);
+  const cryptoIsins = Array.from(
+    new Set(
+      rawCryptoCoins
+        .map((c) => (c.inventory?.isin || "").trim().toUpperCase())
+        .filter((s) => SCALABLE_ISIN_PATTERN.test(s)),
+    ),
+  );
 
   return {
     transactions,
@@ -2275,6 +2415,8 @@ async function fetchScalablePortfolioViaGraphQL(
     watchlist,
     portfolioGroups,
     taxReport,
+    portfolioSeries,
+    cryptoIsins,
     cashBalance,
     buyingPower: buyingPowerSummary,
     overnight,
@@ -2373,8 +2515,74 @@ export async function fetchScalableSecurityQuotes(
   try {
     const session = existingSession ?? (await resolveScalableSessionContext(userId, db));
     if (!session) return {};
-
+    const quoteSource = await readUserScalableQuoteSource(db, userId);
+    const wantedSet = new Set(uniqueIsins);
     const out: Record<string, ScalableSecurityQuote> = {};
+
+    // 1. Una sola chiamata BrokerHoldings copre tutti i titoli in portafoglio senza race di token
+    try {
+      const holdingsRes = await executeScalableGraphQL(
+        BROKER_HOLDINGS_QUERY,
+        {
+          accountId: session.accountId,
+          portfolioId: session.portfolioId,
+          includeYearToDate: false,
+          quoteSource,
+        },
+        "BrokerHoldings",
+        session.keyPair,
+        session.accessToken,
+        session.refreshToken,
+        userId,
+        db,
+        session.idToken,
+        session.sessionId,
+      );
+      session.accessToken = holdingsRes.currentAccessToken;
+      if (holdingsRes.currentRefreshToken) session.refreshToken = holdingsRes.currentRefreshToken;
+      if (holdingsRes.currentIdToken) session.idToken = holdingsRes.currentIdToken;
+      if (holdingsRes.currentSessionId) session.sessionId = holdingsRes.currentSessionId;
+
+      const items = holdingsRes.data?.account?.brokerPortfolio?.inventory?.items || [];
+      for (const item of items) {
+        const isin = (item.isin || "").trim().toUpperCase();
+        if (!isin || !wantedSet.has(isin)) continue;
+        const qty = Number(item.inventory?.position?.filled || 0);
+        const mid = Number(item.quoteTick?.midPrice || 0);
+        const val = Number(item.portfolioIsinPerformance?.valuation || 0);
+        const priceFromVal = qty > 0 && val > 0 ? val / qty : 0;
+        const currentPrice = mid > 0 ? mid : priceFromVal;
+        if (currentPrice <= 0) continue;
+
+        let { dailyChangePercent, dailyChange } = extractOneDayChange(
+          item.quoteTick?.performancesByTimeframe,
+          currentPrice,
+        );
+        if (dailyChangePercent === undefined) {
+          const chartDaily = await fetchScalableOneDayFromChart(session, isin, currentPrice, userId, db);
+          if (chartDaily) {
+            dailyChangePercent = chartDaily.dailyChangePercent;
+            dailyChange = chartDaily.dailyChange;
+          }
+        }
+        const secName = item.name || isin;
+        out[isin] = {
+          isin,
+          shortName: secName,
+          longName: secName,
+          regularMarketPrice: Math.round(currentPrice * 10000) / 10000,
+          regularMarketChangePercent: dailyChangePercent,
+          regularMarketChange: dailyChange,
+          currency: (item.quoteTick?.currency || item.portfolioIsinPerformance?.currency || "EUR").toUpperCase(),
+          marketTime: item.quoteTick?.timestampUtc?.time,
+        };
+      }
+    } catch (holdingsErr) {
+      console.warn("[Scalable BrokerHoldings quotes] Falling back to BrokerQuote:", holdingsErr);
+    }
+
+    // 2. Per gli ISIN non coperti da BrokerHoldings (es. crypto ETP, watchlist, venduti) usa BrokerQuote
+    const remainingIsins = uniqueIsins.filter((isin) => !out[isin]);
     const queryOne = async (isin: string) => {
       const res = await executeScalableGraphQL(
         BROKER_QUOTE_QUERY,
@@ -2383,7 +2591,7 @@ export async function fetchScalableSecurityQuotes(
           portfolioId: session.portfolioId,
           isin,
           includeYearToDate: false,
-          quoteSource: "CONSOLIDATED",
+          quoteSource,
         },
         "BrokerQuote",
         session.keyPair,
@@ -2405,10 +2613,17 @@ export async function fetchScalableSecurityQuotes(
       if (sec && midPrice > 0) {
         const resolvedIsin = (sec.isin || isin).toUpperCase();
         const secName = sec.name || resolvedIsin;
-        const { dailyChangePercent, dailyChange } = extractOneDayChange(
+        let { dailyChangePercent, dailyChange } = extractOneDayChange(
           tick?.performancesByTimeframe,
           midPrice,
         );
+        if (dailyChangePercent === undefined) {
+          const chartDaily = await fetchScalableOneDayFromChart(session, resolvedIsin, midPrice, userId, db);
+          if (chartDaily) {
+            dailyChangePercent = chartDaily.dailyChangePercent;
+            dailyChange = chartDaily.dailyChange;
+          }
+        }
         out[resolvedIsin] = {
           isin: resolvedIsin,
           shortName: secName,
@@ -2422,15 +2637,12 @@ export async function fetchScalableSecurityQuotes(
       }
     };
 
-    try {
-      await queryOne(uniqueIsins[0]);
-    } catch (firstErr) {
-      console.warn(`[Scalable BrokerQuote] ${uniqueIsins[0]} failed:`, firstErr);
-    }
-
-    const rest = uniqueIsins.slice(1);
-    for (let i = 0; i < rest.length; i += 5) {
-      await Promise.allSettled(rest.slice(i, i + 5).map((isin) => queryOne(isin)));
+    for (const isin of remainingIsins) {
+      try {
+        await queryOne(isin);
+      } catch (qErr) {
+        console.warn(`[Scalable BrokerQuote] ${isin} failed:`, qErr);
+      }
     }
     return out;
   } catch (err) {
@@ -2488,6 +2700,122 @@ export async function searchScalableSecurities(
 export interface ScalableSeriesPoint {
   date: string;
   close: number;
+}
+
+export interface ScalableCandlePoint {
+  time: string;
+  endTime: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export type ScalableCandlestickTimeFrame =
+  | "INTRADAY"
+  | "TWO_DAYS"
+  | "ONE_WEEK"
+  | "ONE_MONTH"
+  | "THREE_MONTHS"
+  | "SIX_MONTHS"
+  | "YEAR_TO_DATE"
+  | "ONE_YEAR"
+  | "MAX";
+
+const ALLOWED_CANDLE_TIMEFRAMES = new Set<ScalableCandlestickTimeFrame>([
+  "INTRADAY",
+  "TWO_DAYS",
+  "ONE_WEEK",
+  "ONE_MONTH",
+  "THREE_MONTHS",
+  "SIX_MONTHS",
+  "YEAR_TO_DATE",
+  "ONE_YEAR",
+  "MAX",
+]);
+
+/**
+ * Recupera candele OHLC native per un ISIN da Scalable (`candlesticksTimeSeries`).
+ * Restituisce null se Scalable non è connesso o non espone dati per la coppia fonte/timeframe.
+ */
+export async function fetchScalableCandlesticks(
+  userId: string,
+  db: Firestore,
+  isin: string,
+  timeFrame: ScalableCandlestickTimeFrame,
+  quoteSource: ScalableQuoteSource = "CONSOLIDATED",
+  existingSession?: ScalableSessionContext,
+): Promise<{
+  currency: string;
+  quoteSource: ScalableQuoteSource;
+  candles: ScalableCandlePoint[];
+} | null> {
+  const normalizedIsin = isin.trim().toUpperCase();
+  if (!SCALABLE_ISIN_PATTERN.test(normalizedIsin)) return null;
+  if (!ALLOWED_CANDLE_TIMEFRAMES.has(timeFrame)) return null;
+  const source: ScalableQuoteSource = ALLOWED_QUOTE_SOURCES.has(quoteSource) ? quoteSource : "CONSOLIDATED";
+
+  try {
+    const session = existingSession ?? (await resolveScalableSessionContext(userId, db));
+    if (!session) return null;
+
+    const candleRes = await executeScalableGraphQL(
+      BROKER_CANDLESTICKS_QUERY,
+      { isin: normalizedIsin, source, timeFrames: [timeFrame] },
+      "BrokerCandlesticks",
+      session.keyPair,
+      session.accessToken,
+      session.refreshToken,
+      userId,
+      db,
+      session.idToken,
+      session.sessionId,
+    );
+    const ts = candleRes.data?.candlesticksTimeSeries;
+    if (!ts || !Array.isArray(ts.candlesticks)) return null;
+    const series = ts.candlesticks.find((c) => c.timeFrame === timeFrame) || ts.candlesticks[0];
+    if (!series || !Array.isArray(series.dataPoints)) return null;
+
+    const candles: ScalableCandlePoint[] = [];
+    for (const dp of series.dataPoints) {
+      const open = Number(dp.open);
+      const high = Number(dp.high);
+      const low = Number(dp.low);
+      const close = Number(dp.close);
+      const time = dp.startTimestamp?.time || dp.endTimestamp?.time || "";
+      const endTime = dp.endTimestamp?.time || dp.startTimestamp?.time || time;
+      if (
+        !time ||
+        !Number.isFinite(open) || open <= 0 ||
+        !Number.isFinite(high) || high <= 0 ||
+        !Number.isFinite(low) || low <= 0 ||
+        !Number.isFinite(close) || close <= 0
+      ) {
+        continue;
+      }
+      candles.push({
+        time,
+        endTime,
+        open,
+        high: Math.max(high, open, close),
+        low: Math.min(low, open, close),
+        close,
+      });
+    }
+    candles.sort((a, b) => a.time.localeCompare(b.time));
+    if (candles.length === 0) return null;
+    return {
+      currency: (ts.currency || "EUR").toUpperCase(),
+      quoteSource: source,
+      candles,
+    };
+  } catch (err) {
+    console.warn(
+      `[fetchScalableCandlesticks] ${normalizedIsin} (${timeFrame}/${source}) skipped:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return null;
+  }
 }
 
 /**
@@ -2616,7 +2944,18 @@ export const getScalableChart = onCall(
           session.idToken,
           session.sessionId,
         );
-        return { portfolioSeries: res.data?.account?.brokerPortfolio?.timeseries || [] };
+        const portfolioSeries = res.data?.account?.brokerPortfolio?.timeseries || [];
+        if (portfolioSeries.length > 0) {
+          await db.doc(`portfolios/${userId}/settings/scalable_portfolio_chart`).set(
+            {
+              portfolioId: session.portfolioId,
+              series: portfolioSeries,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true },
+          ).catch(() => {});
+        }
+        return { portfolioSeries };
       } catch (err) {
         console.warn("[getScalableChart] Portfolio chart failed:", err);
         return { portfolioSeries: null };
@@ -3188,6 +3527,9 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     let fetchedWatchlist: ScalableWatchlistItemPayload[] = [];
     let fetchedPortfolioGroups: ScalablePortfolioGroupPayload[] = [];
     let fetchedTaxReport: ScalableTaxReportPayload | null = null;
+    let fetchedPortfolioSeries: NonNullable<NonNullable<ScalableGraphQLResponseData["account"]>["brokerPortfolio"]>["timeseries"] = [];
+    let fetchedCryptoIsins: string[] = [];
+
     let cashBalance = 0;
     let resolvedPortfolioId: string | undefined;
     let availablePortfolioIds: string[] | undefined;
@@ -3218,6 +3560,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     regularMarketChangePercent?: number;
     regularMarketChange?: number;
     hasDailyChange?: boolean;
+    marketTime?: string;
     currency: string;
     valuation: number;
     updatedAt: string;
@@ -3254,6 +3597,8 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
         fetchedWatchlist = graphResult.watchlist;
         fetchedPortfolioGroups = graphResult.portfolioGroups;
         fetchedTaxReport = graphResult.taxReport;
+        fetchedPortfolioSeries = graphResult.portfolioSeries || [];
+        fetchedCryptoIsins = graphResult.cryptoIsins || [];
         cashBalance = graphResult.cashBalance;
         resolvedPortfolioId = graphResult.portfolioId;
         availablePortfolioIds = graphResult.availablePortfolioIds;
@@ -3305,8 +3650,10 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
                 shortName: h.name,
                 longName: h.name,
                 regularMarketPrice: h.currentPrice,
-                ...(h.dailyChangePercent !== undefined ? { regularMarketChangePercent: h.dailyChangePercent, hasDailyChange: true } : {}),
+                hasDailyChange: h.dailyChangePercent !== undefined,
+                ...(h.dailyChangePercent !== undefined ? { regularMarketChangePercent: h.dailyChangePercent } : {}),
                 ...(h.dailyChange !== undefined ? { regularMarketChange: h.dailyChange } : {}),
+                ...(h.marketTime ? { marketTime: h.marketTime } : {}),
                 currency: h.currency || "EUR",
                 valuation: h.valuation,
                 updatedAt: nowIso,
@@ -3717,7 +4064,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
       const isSell = (d.type || "BUY").toUpperCase() === "SELL";
       netQtyBySymbol.set(sym, (netQtyBySymbol.get(sym) || 0) + (isSell ? -qty : qty));
     }
-    const candidateIsins = new Set<string>();
+    const candidateIsins = new Set<string>(fetchedCryptoIsins.filter((i) => !scalableQuotesMap[i]));
     for (const d of existingDocs) {
       const sym = d.symbol || d.isin || "";
       if ((netQtyBySymbol.get(sym) || 0) <= 0.000001) continue;
@@ -3742,8 +4089,10 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
             shortName: q.shortName,
             longName: q.longName,
             regularMarketPrice: q.regularMarketPrice,
-            ...(q.regularMarketChangePercent !== undefined ? { regularMarketChangePercent: q.regularMarketChangePercent, hasDailyChange: true } : {}),
+            hasDailyChange: q.regularMarketChangePercent !== undefined,
+            ...(q.regularMarketChangePercent !== undefined ? { regularMarketChangePercent: q.regularMarketChangePercent } : {}),
             ...(q.regularMarketChange !== undefined ? { regularMarketChange: q.regularMarketChange } : {}),
+            ...(q.marketTime ? { marketTime: q.marketTime } : {}),
             currency: q.currency,
             valuation: 0,
             updatedAt: nowIso,
@@ -3754,7 +4103,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
   }
 
   // Cross-reference Scalable quotes with all user's portfolio symbols (tickers & ISINs)
-  for (const d of existingDocs) {
+  for (const d of [...existingDocs, ...fetchedTransactions]) {
     const isin = d.isin;
     const sym = d.symbol;
     if (sym && isin && scalableQuotesMap[isin] && !scalableQuotesMap[sym]) {
@@ -3840,6 +4189,19 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
       pgDocRef,
       {
         groups: fetchedPortfolioGroups,
+        updatedAt: nowSyncIso,
+      },
+      { merge: true },
+    );
+  }
+
+  if (fetchedPortfolioSeries.length > 0) {
+    const pcDocRef = db.doc(`portfolios/${userId}/settings/scalable_portfolio_chart`);
+    await batch.set(
+      pcDocRef,
+      {
+        portfolioId: resolvedPortfolioId || null,
+        series: fetchedPortfolioSeries,
         updatedAt: nowSyncIso,
       },
       { merge: true },

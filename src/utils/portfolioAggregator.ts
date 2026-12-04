@@ -148,7 +148,7 @@ const valuePosition = (
       isAnnualizedExtrapolated: xirr.isExtrapolated,
       hasPrice,
       hasDailyChange,
-      dailyChangeEstimated: hasDailyChange && quote?.source === 'scalable',
+      dailyChangeEstimated: hasDailyChange && quote?.source === 'scalable' && quote?.dailyChangeSource === 'yahoo',
       marketTime: quote?.marketTime,
       portfolioId,
       portfolioName,
