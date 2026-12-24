@@ -47,6 +47,7 @@ export default defineConfig({
     command: 'npx expo start --web --port 8081',
     url: 'http://localhost:8081',
     reuseExistingServer: true,
-    timeout: 60000,
+    // Su CI Metro parte senza cache: serve più tempo
+    timeout: process.env.CI ? 180000 : 60000,
   },
 });
