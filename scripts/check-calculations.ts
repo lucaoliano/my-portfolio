@@ -12,6 +12,7 @@ import { buildBackfill, backfillSymbols, buildDailyBackfill, missingWeekdays } f
 import { computePeriodPerformance, periodStart } from '../src/utils/periodPerformance';
 import { estimateWealthTax } from '../src/utils/wealthTax';
 import { bucketCandles, scaleCandles } from '../src/utils/candlesticks';
+import { calculateNetWorth, netWorthExplanation } from '../src/utils/netWorth';
 import { isPeriodInProgress, monthYear, performanceLabel, scalableOtherAccountsTotal } from '../src/utils/scalableInsights';
 let fails = 0;
 const eq = (label: string, got: unknown, exp: unknown) => { const ok = JSON.stringify(got) === JSON.stringify(exp); if (!ok) fails++; console.log(ok ? 'OK  ' : 'FAIL', label, ok ? '' : `got ${JSON.stringify(got)} exp ${JSON.stringify(exp)}`); };
@@ -253,5 +254,23 @@ const scYahooAgg = calculatePortfolioAggregation(
   null
 );
 eq('scalable yahoo fallback daily marked estimated', [scYahooAgg.globalDailyEstimated, scYahooAgg.globalDailyChange], [true, -4]);
+// Patrimonio totale: cashBalance comprende già Overnight, i conti separati si sommano una volta sola
+const nw = calculateNetWorth(1000, {
+  cashBalance: 500, fixedTermBalance: 250,
+  wealthPortfolios: [{ id: 'w', name: 'W', valuation: 150 }],
+  retirementAccounts: [{ id: 'r', name: 'R', valuation: 100, currency: 'EUR' }],
+});
+eq('net worth total', [nw.total, nw.visible, nw.notes], [2000, true, []]);
+eq('net worth composition', nw.parts.map(p => [p.key, p.value, p.percent]), [['securities', 1000, 50], ['cash', 500, 25], ['fixedTerm', 250, 12.5], ['wealth', 150, 7.5], ['retirement', 100, 5]]);
+const nwOnly = calculateNetWorth(1000, { cashBalance: 0 });
+eq('net worth hidden with securities only', [nwOnly.visible, nwOnly.parts.length], [false, 1]);
+const nwGaps = calculateNetWorth(1000, {
+  wealthPortfolios: [{ id: 'w', name: 'Portafoglio W' }],
+  retirementAccounts: [{ id: 's', name: 'Estero', valuation: 9, currency: 'USD' }, { id: 'o', name: 'Nuovo', opening: true }],
+}, 2);
+eq('net worth leaves out missing and foreign values', [nwGaps.total, nwGaps.visible], [1000, false]);
+eq('net worth says what is left out', nwGaps.notes, ['2 titoli senza cambio non sono compresi', 'Liquidità non disponibile', 'Portafoglio W: valore non disponibile', 'Estero: in USD, non sommato', 'Nuovo: in apertura, ancora senza saldo']);
+eq('net worth explanation with cash in balance', netWorthExplanation(nw, true), 'Comprende il Bilancio totale (titoli e liquidità) più vincolati, Wealth e previdenza.');
+eq('net worth explanation with cash excluded', netWorthExplanation(nw, false), 'Comprende il valore dei titoli più liquidità, vincolati, Wealth e previdenza.');
 console.log(fails ? `${fails} FAIL` : 'ALL OK');
 if (fails) process.exit(1);

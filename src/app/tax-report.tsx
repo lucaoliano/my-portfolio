@@ -15,6 +15,7 @@ import { useScalableConfig } from '../hooks/useScalableConfig';
 import { useScalableTaxReport } from '../hooks/useScalableTaxReport';
 import { formatDate, formatNumber, formatQuantity, formatSignedCurrency } from '../utils/formatters';
 import { BrokerTaxReport, RealizedTrade, TaxLossBucket } from '../types';
+import { contentColumn } from '../theme/layout';
 
 type ActiveTab = 'years' | 'sales' | 'rules';
 
@@ -332,7 +333,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.xxl },
-  content: { padding: spacing.screenPaddingHorizontal, paddingBottom: spacing.huge },
+  content: { ...contentColumn, padding: spacing.screenPaddingHorizontal, paddingBottom: spacing.huge },
   disclaimer: { fontSize: 12, lineHeight: 17, color: colors.textSecondary, marginBottom: spacing.lg },
   muted: { fontSize: 14, lineHeight: 20, color: colors.textSecondary, textAlign: 'left' },
   emptyCard: {
@@ -354,7 +355,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     padding: 3,
     marginBottom: spacing.lg,
   },
-  segment: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: radii.xs, ...continuousCurve, paddingHorizontal: 8 },
+  segment: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radii.xs, ...continuousCurve, paddingHorizontal: 8 },
   segmentActive: { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border },
   segmentText: { fontSize: 14, fontWeight: '600', color: colors.textSecondary },
   segmentTextActive: { color: colors.text },
@@ -395,7 +396,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     padding: 3,
     marginBottom: spacing.lg,
   },
-  tab: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: radii.xs, ...continuousCurve, paddingHorizontal: 4 },
+  tab: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radii.xs, ...continuousCurve, paddingHorizontal: 4 },
   tabActive: { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border },
   tabText: { fontSize: 14, fontWeight: '600', color: colors.textSecondary },
   tabTextActive: { color: colors.text },

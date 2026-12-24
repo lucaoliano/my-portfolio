@@ -11,6 +11,7 @@ import { radii, continuousCurve } from '../theme/radius';
 import { ThemedText } from '../components/ui/ThemedText';
 import { Button } from '../components/ui/Button';
 import { searchSymbol, YahooSearchResult } from '../services/yahooFinance';
+import { contentColumn } from '../theme/layout';
 
 const QUOTE_TYPE_LABELS: Record<string, string> = {
   EQUITY: 'Azione',
@@ -214,6 +215,7 @@ export const SearchScreen = () => {
           keyExtractor={(item) => item.symbol}
           keyboardShouldPersistTaps="handled"
           ListEmptyComponent={renderEmpty}
+          contentContainerStyle={contentColumn}
           renderItem={({ item }) => {
             const name = item.longname || item.shortname || item.symbol;
             const details = [

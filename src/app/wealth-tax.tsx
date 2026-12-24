@@ -16,6 +16,7 @@ import { formatDate, formatNumber } from '../utils/formatters';
 import { makePriceAt, nowEurByPriceKey } from '../utils/periodPerformance';
 import { CASH_FLAT_TAX, CASH_THRESHOLD, WEALTH_TAX_RATE, WealthTaxEstimate, WealthTaxRegime, estimateWealthTax } from '../utils/wealthTax';
 import { Transaction } from '../types';
+import { contentColumn } from '../theme/layout';
 
 type BrokerId = 'scalable' | 'manual';
 const BROKERS: { id: BrokerId; label: string }[] = [
@@ -44,7 +45,7 @@ export default function WealthTaxScreen() {
   const [year, setYear] = useState(currentYear);
   const isCurrentYear = year === currentYear;
 
-  const { transactions, aggregation, scalableCash, isScalableConnected, isInitialLoading } = usePortfolioOverview(userId);
+  const { transactions, aggregation, scalableCash, isScalableConnected, isInitialLoading } = usePortfolioOverview(userId, undefined, { allDeposits: true });
   const nowEurByKey = useMemo(() => nowEurByPriceKey(aggregation.globalAssets, transactions), [aggregation.globalAssets, transactions]);
   // L'anno scorso si valuta al 31/12: servono le chiusure storiche, scaricate solo se lo si apre
   const { series, loading: seriesLoading, error: seriesError } = usePeriodSeries(transactions, !isCurrentYear);
@@ -259,7 +260,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   center: { alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.xxxl },
-  content: { padding: spacing.screenPaddingHorizontal, paddingBottom: spacing.huge },
+  content: { ...contentColumn, padding: spacing.screenPaddingHorizontal, paddingBottom: spacing.huge },
   disclaimer: { fontSize: 12, lineHeight: 17, color: colors.textSecondary, marginBottom: spacing.lg },
   muted: { fontSize: 14, lineHeight: 20, color: colors.textSecondary },
   emptyCard: {
@@ -281,7 +282,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     padding: 3,
     marginBottom: spacing.lg,
   },
-  segment: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: radii.xs, ...continuousCurve, paddingHorizontal: 8 },
+  segment: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: radii.xs, ...continuousCurve, paddingHorizontal: 8 },
   segmentActive: { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border },
   segmentText: { fontSize: 14, fontWeight: '600', color: colors.textSecondary },
   segmentTextActive: { color: colors.text },

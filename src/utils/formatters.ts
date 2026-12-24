@@ -1,11 +1,14 @@
+// L'app è in italiano: numeri e date non seguono la lingua del dispositivo
+const LOCALE = 'it-IT';
+
 // Alcune localizzazioni (es. it-IT su Safari) non raggruppano i numeri a 4 cifre:
 // forziamo il separatore delle migliaia per avere "4.064,54" coerente con "38.392,42".
 const amountFormatter = (() => {
   const options = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
   try {
-    return new Intl.NumberFormat(undefined, { ...options, useGrouping: 'always' } as Intl.NumberFormatOptions);
+    return new Intl.NumberFormat(LOCALE, { ...options, useGrouping: 'always' } as Intl.NumberFormatOptions);
   } catch {
-    return new Intl.NumberFormat(undefined, options);
+    return new Intl.NumberFormat(LOCALE, options);
   }
 })();
 
@@ -16,9 +19,9 @@ export const formatNumber = (value: number): string => {
 const quantityFormatter = (() => {
   const options = { minimumFractionDigits: 0, maximumFractionDigits: 8 };
   try {
-    return new Intl.NumberFormat(undefined, { ...options, useGrouping: 'always' } as Intl.NumberFormatOptions);
+    return new Intl.NumberFormat(LOCALE, { ...options, useGrouping: 'always' } as Intl.NumberFormatOptions);
   } catch {
-    return new Intl.NumberFormat(undefined, options);
+    return new Intl.NumberFormat(LOCALE, options);
   }
 })();
 
@@ -41,7 +44,7 @@ export const formatDate = (dateString: string): string => {
     const day = parseInt(parts[2], 10);
     const date = new Date(year, month, day);
     if (!isNaN(date.getTime())) {
-      return new Intl.DateTimeFormat(undefined, {
+      return new Intl.DateTimeFormat(LOCALE, {
         year: 'numeric',
         month: 'short',
         day: 'numeric'
@@ -50,7 +53,7 @@ export const formatDate = (dateString: string): string => {
   }
   const date = new Date(dateString);
   if (isNaN(date.getTime())) return dateString;
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat(LOCALE, {
     year: 'numeric',
     month: 'short',
     day: 'numeric'
@@ -81,7 +84,7 @@ export const getCurrencySymbol = (currency?: string): string => {
  */
 export const formatInputNumber = (value: number): string => {
   if (!isFinite(value)) return '';
-  return new Intl.NumberFormat('it-IT', {
+  return new Intl.NumberFormat(LOCALE, {
     useGrouping: false,
     minimumFractionDigits: 0,
     maximumFractionDigits: 8,
@@ -119,8 +122,8 @@ export const formatSignedCurrency = (value: number, currencySymbol = '€'): str
 export const formatDecimal = (value: number, digits: number): string => {
   const options = { minimumFractionDigits: digits, maximumFractionDigits: digits };
   try {
-    return new Intl.NumberFormat(undefined, { ...options, useGrouping: 'always' } as Intl.NumberFormatOptions).format(value);
+    return new Intl.NumberFormat(LOCALE, { ...options, useGrouping: 'always' } as Intl.NumberFormatOptions).format(value);
   } catch {
-    return new Intl.NumberFormat(undefined, options).format(value);
+    return new Intl.NumberFormat(LOCALE, options).format(value);
   }
 };

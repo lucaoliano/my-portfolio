@@ -71,7 +71,7 @@ test.describe('PAC Calculator E2E Tests', () => {
     await expect(periodicInput).toHaveValue('200');
 
     // 4. Clicca sul chip rapido "€1.000" o "€1,000" dell'importo periodico
-    const chip1000 = page.getByRole('button', { name: /€1[.,]000/ }).last();
+    const chip1000 = page.getByRole('button', { name: /€1\.000/ }).last();
     await expect(chip1000).toBeVisible();
     await chip1000.click();
     await expect(periodicInput).toHaveValue('1000');

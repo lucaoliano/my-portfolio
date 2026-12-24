@@ -10,6 +10,7 @@ import { fetchScalablePortfolioChart } from '../services/scalableMcp';
 import { calculatePortfolioAggregation } from '../utils/portfolioAggregator';
 import { calculatePortfolioHealthCheck } from '../utils/portfolioHealthCheck';
 import { ScalableInterestPlanId } from '../utils/cashInterest';
+import { transactionsOfSyncedDeposit } from '../utils/scalableDeposit';
 
 /**
  * Dati del portafoglio condivisi da dashboard e "Salute del portafoglio":
@@ -19,17 +20,28 @@ import { ScalableInterestPlanId } from '../utils/cashInterest';
 export const usePortfolioOverview = (
   userId: string | undefined,
   selectedPortfolioId?: string | null,
-  options?: { deferInitialQuotes?: boolean }
+  options?: {
+    deferInitialQuotes?: boolean;
+    /** Per i calcoli fiscali: servono anche i movimenti dei depositi Scalable non più sincronizzati */
+    allDeposits?: boolean;
+  }
 ) => {
-  const { transactions, loading: txLoading } = useTransactions(userId);
+  const { transactions: storedTransactions, loading: txLoading } = useTransactions(userId);
   const { assetCategories } = useAssetCategories(userId);
   const { settings, loading: settingsLoading } = useUserSettings(userId);
   const { config: scalableConfig, loading: scalableConfigLoading } = useScalableConfig(userId);
   const { plans: scalableSavingsPlans } = useScalableSavingsPlans(userId);
+  const syncedPortfolioId = options?.allDeposits ? undefined : scalableConfig?.syncedPortfolioId;
+  const transactions = useMemo(
+    () => transactionsOfSyncedDeposit(storedTransactions, syncedPortfolioId),
+    [storedTransactions, syncedPortfolioId]
+  );
+  // Finché la configurazione non c'è non si sa quale deposito mostrare: niente totali provvisori sbagliati
+  const transactionsPending = txLoading || scalableConfigLoading;
   const quotesState = usePortfolioQuotes(
     userId,
     transactions,
-    txLoading,
+    transactionsPending,
     options?.deferInitialQuotes ?? false
   );
 
@@ -110,8 +122,9 @@ export const usePortfolioOverview = (
   );
 
   const isInitialLoading =
-    (txLoading || settingsLoading || quotesState.loading) &&
-    (transactions.length === 0 || Object.keys(quotesState.quotes).length === 0);
+    scalableConfigLoading ||
+    ((txLoading || settingsLoading || quotesState.loading) &&
+      (transactions.length === 0 || Object.keys(quotesState.quotes).length === 0));
 
   return {
     allTransactions: transactions,

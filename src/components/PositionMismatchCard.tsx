@@ -36,8 +36,6 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.card,
     borderRadius: 12,
     padding: 12,
-    marginHorizontal: 20,
-    marginTop: 16,
     marginBottom: 16,
     borderWidth: 1,
     borderColor: colors.warning,

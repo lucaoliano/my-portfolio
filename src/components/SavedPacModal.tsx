@@ -122,7 +122,7 @@ export const SavedPacModal: React.FC<SavedPacModalProps> = ({
           return {
             ...s,
             name: trimmedName,
-            createdAt: `${new Date().toLocaleDateString()} (aggiornato)`,
+            createdAt: `${new Date().toLocaleDateString('it-IT')} (aggiornato)`,
             params: currentParams,
             finalBalance: currentFinalBalance,
           };
@@ -135,7 +135,7 @@ export const SavedPacModal: React.FC<SavedPacModalProps> = ({
       const newEntry: SavedSimulation = {
         id: Date.now().toString(),
         name: trimmedName,
-        createdAt: new Date().toLocaleDateString(),
+        createdAt: new Date().toLocaleDateString('it-IT'),
         params: currentParams,
         finalBalance: currentFinalBalance,
       };
@@ -158,7 +158,7 @@ export const SavedPacModal: React.FC<SavedPacModalProps> = ({
       if (s.id === item.id) {
         return {
           ...s,
-          createdAt: `${new Date().toLocaleDateString()} (aggiornato)`,
+          createdAt: `${new Date().toLocaleDateString('it-IT')} (aggiornato)`,
           params: currentParams,
           finalBalance: currentFinalBalance,
         };

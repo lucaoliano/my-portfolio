@@ -59,9 +59,12 @@ import { NumericField } from '../components/pac/NumericField';
 
 import { auth } from '../config/firebase';
 import { useTransactions } from '../hooks/useTransactions';
+import { useScalableConfig } from '../hooks/useScalableConfig';
+import { transactionsOfSyncedDeposit } from '../utils/scalableDeposit';
 import { useScalableSavingsPlans } from '../hooks/useScalableSavingsPlans';
 import { calculatePacRebalancing } from '../utils/savingsPlansRebalance';
 import { calculatePosition } from '../utils/portfolioAggregator';
+import { contentColumn } from '../theme/layout';
 
 const FREQUENCIES: { label: string; value: ContributionFrequency; period: string }[] = [
   { label: 'Mensile', value: 'monthly', period: 'mese' },
@@ -94,7 +97,13 @@ export default function PacCalculatorScreen() {
   const styles = getStyles(colors);
 
   const userId = auth.currentUser?.uid;
-  const { transactions } = useTransactions(userId);
+  const { transactions: storedTransactions } = useTransactions(userId);
+  const { config: scalableConfig } = useScalableConfig(userId);
+  // Il ribilanciamento riguarda il deposito sincronizzato, non quelli precedenti
+  const transactions = useMemo(
+    () => transactionsOfSyncedDeposit(storedTransactions, scalableConfig?.syncedPortfolioId),
+    [storedTransactions, scalableConfig?.syncedPortfolioId]
+  );
   const { plans: scalablePlans, totalMonthlyAmount: scalableTotalMonthly } = useScalableSavingsPlans(userId);
 
   // Pesi al costo di acquisto: questa schermata non carica le quotazioni di mercato
@@ -1661,6 +1670,9 @@ const getStyles = (colors: ThemeColors) =>
     },
     tabsContainer: {
       flexDirection: 'row',
+      // Centrate quando c'è spazio; se non ci stanno la riga si allarga e scorre
+      flexGrow: 1,
+      justifyContent: 'center',
       paddingHorizontal: 12,
       paddingVertical: 8,
       gap: 8,
@@ -1670,7 +1682,7 @@ const getStyles = (colors: ThemeColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: 14,
-      minHeight: 40,
+      minHeight: 44,
       borderRadius: radii.pill,
       ...continuousCurve,
       backgroundColor: colors.inputBackground,
@@ -1695,6 +1707,7 @@ const getStyles = (colors: ThemeColors) =>
       flex: 1,
     },
     scrollContent: {
+      ...contentColumn,
       paddingHorizontal: spacing.screenPaddingHorizontal,
       paddingTop: spacing.lg,
       paddingBottom: spacing.huge,
@@ -1806,7 +1819,7 @@ const getStyles = (colors: ThemeColors) =>
     presetChip: {
       backgroundColor: colors.inputBackground,
       paddingHorizontal: 14,
-      minHeight: 40,
+      minHeight: 44,
       justifyContent: 'center',
       borderRadius: radii.pill,
       ...continuousCurve,
@@ -2066,7 +2079,7 @@ const getStyles = (colors: ThemeColors) =>
     },
     modeSwitchBtn: {
       flex: 1,
-      minHeight: 40,
+      minHeight: 44,
       justifyContent: 'center',
       alignItems: 'center',
       borderRadius: radii.xs,

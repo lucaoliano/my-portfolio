@@ -11,6 +11,7 @@ import { db, auth } from '../config/firebase';
 import { doc, getDoc, setDoc, collection, query, getDocs, writeBatch } from 'firebase/firestore';
 import type { DocumentData, DocumentReference } from 'firebase/firestore';
 import { UserSettings } from '../types';
+import { contentColumn } from '../theme/layout';
 import {
   cleanPortfolios,
   getPortfolioGroups,
@@ -586,6 +587,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     flex: 1,
   },
   contentInner: {
+    ...contentColumn,
     padding: 16,
   },
   description: {
@@ -609,7 +611,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: 8,
   },
   portfolioPill: {
-    minHeight: 34,
+    minHeight: 44,
     backgroundColor: colors.inputBackground,
     borderWidth: 1,
     borderColor: 'transparent',

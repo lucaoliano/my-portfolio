@@ -797,7 +797,7 @@ test.describe('Financial & Fiscal Computation Utilities', () => {
     expect(results.challengeValid).toBe(true);
     expect(results.yieldCappedAnnual).toBeGreaterThan(0);
     expect(results.fNum).toContain('1');
-    expect(results.fQtyFloat).toMatch(/^8[.,]844$/);
+    expect(results.fQtyFloat).toMatch(/^8,844$/);
     expect(results.fQtyInt).toBe('4');
     expect(results.fQtyNan).toBe('0');
     expect(results.pNum).toBe(1234.56);

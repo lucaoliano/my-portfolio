@@ -31,9 +31,8 @@ export async function loginViaEmulator(page: Page, customEmail?: string) {
 
   const signInBtn = popup.locator('#sign-in');
   await expect(signInBtn).toBeEnabled({ timeout: 5000 });
-  await signInBtn.click();
-
-  await popup.waitForEvent('close');
+  // L'attesa parte prima del clic: il popup può chiudersi mentre il clic è ancora in corso
+  await Promise.all([popup.waitForEvent('close'), signInBtn.click()]);
   await expect(page).toHaveURL('/', { timeout: 20000 });
 
   const uid = await page.evaluate(async () => {

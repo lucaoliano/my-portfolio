@@ -156,6 +156,10 @@ test.describe('Transactions and Portfolio Lifecycle E2E Tests', () => {
     // 5. Salva la transazione
     await saveButton.click();
     await expect(page).toHaveURL('/', { timeout: 15000 });
+
+    // 6. Il gruppo è salvato anche se le preferenze non esistevano ancora
+    await page.goto('/manage-groups');
+    await expect(page.getByText('Tech USA').first()).toBeVisible({ timeout: 15000 });
   });
 
   test('Modifica e cancellazione transazione con conferma eliminazione', async ({ page }) => {

@@ -3,6 +3,7 @@ import { spacing } from '../theme/spacing';
 import { View, StyleSheet } from 'react-native';
 import { Skeleton } from './Skeleton';
 import { useAppTheme } from '../theme/ThemeContext';
+import { dashboardColumn } from '../theme/layout';
 
 export const PortfolioSkeleton = () => {
   const { colors } = useAppTheme();
@@ -11,9 +12,7 @@ export const PortfolioSkeleton = () => {
     <View style={styles.container}>
       {/* Top Bar Skeleton */}
       <View style={styles.topBar}>
-        <View style={styles.iconSlot}>
-          <Skeleton width={28} height={28} borderRadius={6} />
-        </View>
+        <Skeleton width={130} height={26} borderRadius={6} style={{ marginLeft: 8, marginVertical: 9 }} />
         <View style={styles.iconSlot}>
           <Skeleton width={28} height={28} borderRadius={14} />
         </View>
@@ -105,6 +104,7 @@ export const PortfolioSkeleton = () => {
 
 const getStyles = (colors: ThemeColors) => StyleSheet.create({
   container: {
+    ...dashboardColumn,
     flex: 1,
     backgroundColor: colors.background,
   },

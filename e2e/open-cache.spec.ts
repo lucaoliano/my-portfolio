@@ -81,7 +81,7 @@ test('mostra i prezzi salvati durante la sync, senza registrarli nello storico',
   );
   await page.goto('/');
 
-  await expect(page.getByText(/2[.,]520/).first()).toBeVisible({ timeout: 20000 });
+  await expect(page.getByText(/€2\.520,00/).first()).toBeVisible({ timeout: 20000 });
   await expect(page.getByText(/Sincronizzazione automatica con Scalable in corso/)).toBeVisible();
   // Più dei 2 s di attesa prima del salvataggio dello storico
   await page.waitForTimeout(4000);
@@ -90,7 +90,7 @@ test('mostra i prezzi salvati durante la sync, senza registrarli nello storico',
   expect(sync.calls.filter(n => n === 'getQuotes' || n === 'getDailyChanges')).toHaveLength(0);
 
   sync.release();
-  await expect(page.getByText(/2[.,]640/).first()).toBeVisible({ timeout: 20000 });
+  await expect(page.getByText(/€2\.640,00/).first()).toBeVisible({ timeout: 20000 });
   await expect(page.getByText(/Sincronizzazione parziale/)).toBeVisible();
   // Controprova: con i prezzi aggiornati lo storico si scrive
   await expect.poll(async () => (await historyDocs(uid)).map(d => Number(d.fields.invested.doubleValue ?? d.fields.invested.integerValue)), { timeout: 15000 })
@@ -114,5 +114,5 @@ test('con prezzi salvati incompleti aspetta la sync invece di mostrare un totale
   expect(await historyDocs(uid)).toHaveLength(0);
 
   sync.release();
-  await expect(page.getByText(/3[.,]840/).first()).toBeVisible({ timeout: 20000 });
+  await expect(page.getByText(/€3\.840,00/).first()).toBeVisible({ timeout: 20000 });
 });

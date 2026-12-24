@@ -14,6 +14,7 @@ import { auth, signOutAndClearData } from '../config/firebase';
 import { useBiometrics } from '../hooks/useBiometrics';
 import { requestAppLock } from '../utils/appLock';
 import { deleteUserAccount } from '../services/scalableMcp';
+import { contentColumn } from '../theme/layout';
 
 export default function ProfileScreen() {
   const { colors } = useAppTheme();
@@ -205,6 +206,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
+    ...contentColumn,
     flex: 1,
     paddingHorizontal: spacing.screenPaddingHorizontal,
     paddingTop: spacing.xxl,

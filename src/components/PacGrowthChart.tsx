@@ -7,6 +7,7 @@ import { continuousCurve } from '../theme/radius';
 import { useAppTheme } from '../theme/ThemeContext';
 import { formatNumber, formatSignedCurrency, formatDecimal } from '../utils/formatters';
 import { PacYearData } from '../utils/pacCalculator';
+import { layout } from '../theme/layout';
 
 const SVG_FONT = 'system-ui, -apple-system, sans-serif';
 
@@ -44,7 +45,7 @@ export const PacGrowthChart: React.FC<PacGrowthChartProps> = ({
   const { colors } = useAppTheme();
   const styles = getStyles(colors);
   const { width: screenWidth } = useWindowDimensions();
-  const width = Math.max(300, screenWidth - 32);
+  const width = Math.max(300, Math.min(screenWidth, layout.contentMaxWidth) - 32);
 
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
 

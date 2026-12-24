@@ -11,6 +11,7 @@ import { ThemedText } from '../../components/ui/ThemedText';
 import { Card } from '../../components/ui/Card';
 import { auth } from '../../config/firebase';
 import { useScalableConfig } from '../../hooks/useScalableConfig';
+import { contentColumn } from '../../theme/layout';
 
 /** Elenco dei broker collegabili. Per ora solo Scalable: niente promesse di broker non ancora decisi. */
 export default function IntegrationsScreen() {
@@ -73,7 +74,7 @@ export default function IntegrationsScreen() {
 
 const getStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
-  content: { padding: spacing.screenPaddingHorizontal, paddingBottom: spacing.huge },
+  content: { ...contentColumn, padding: spacing.screenPaddingHorizontal, paddingBottom: spacing.huge },
   intro: { marginBottom: spacing.lg },
   card: {
     flexDirection: 'row',

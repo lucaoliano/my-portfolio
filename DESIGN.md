@@ -248,7 +248,7 @@ Forme morbide e tattili. Card e gruppi a 16px, card interne e righe di menu a 12
 
 ### Navigation
 - Header di schermata a tre zone con titolo centrato a 18px; icona chiudi (X) per i fogli, freccia indietro per i dettagli.
-- La panoramica ha menu hamburger a sinistra, titolo "Panoramica" (o il bilancio compatto quando scorri), pulsante "Sincronizza" Scalable e ricerca a destra. Il banner di sincronizzazione galleggia sopra la lista con superficie opaca e Floating soft, senza spostare il contenuto.
+- La navigazione ha quattro destinazioni (Panoramica, Analisi, Fisco, Altro): barra in basso sul telefono, colonna a sinistra da 1024 px. La panoramica ha titolo "Panoramica" (o il bilancio compatto quando scorri), pulsante "Sincronizza" Scalable e ricerca a destra. Il banner di sincronizzazione galleggia sopra la lista con superficie opaca e Floating soft, senza spostare il contenuto.
 
 ### Hero Return
 Sotto il bilancio il rendimento totale è testo a 18px peso 700 colorato per segno ("+€4.124,12 (+13,95%)") con l'etichetta " in totale" in Ash Text: è la risposta più visibile dopo il bilancio, non un chip da 11px.

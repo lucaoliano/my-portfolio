@@ -12,6 +12,7 @@ import { doc, getDoc, setDoc, collection, query, getDocs, writeBatch } from 'fir
 import type { DocumentReference } from 'firebase/firestore';
 import { Portfolio, UserSettings } from '../types';
 import { ScreenHeader } from '../components/ScreenHeader';
+import { contentColumn } from '../theme/layout';
 import {
   DEFAULT_PORTFOLIO,
   DEFAULT_PORTFOLIO_ID,
@@ -584,6 +585,7 @@ const getStyles = (colors: ThemeColors) =>
       backgroundColor: colors.background,
     },
     content: {
+      ...contentColumn,
       padding: 16,
       paddingBottom: 40,
     },
@@ -685,8 +687,8 @@ const getStyles = (colors: ThemeColors) =>
       gap: 4,
     },
     iconBtn: {
-      width: 32,
-      height: 32,
+      width: 44,
+      height: 44,
       borderRadius: 6,
       backgroundColor: colors.inputBackground,
       justifyContent: 'center',
@@ -707,8 +709,8 @@ const getStyles = (colors: ThemeColors) =>
     setDefaultBtn: {
       flexDirection: 'row',
       alignItems: 'center',
-      paddingVertical: 6,
-      paddingHorizontal: 10,
+      minHeight: 44,
+      paddingHorizontal: 12,
       borderRadius: 6,
       backgroundColor: colors.inputBackground,
     },
@@ -718,8 +720,8 @@ const getStyles = (colors: ThemeColors) =>
       fontWeight: '500',
     },
     actionBtn: {
-      width: 34,
-      height: 34,
+      width: 44,
+      height: 44,
       borderRadius: 8,
       backgroundColor: colors.inputBackground,
       justifyContent: 'center',

@@ -60,9 +60,9 @@ test.describe('Search and Asset Details E2E Tests', () => {
     await postTx(4, 106.0, '2026-11-06');
 
     await page.goto('/asset/IE00B6R52259?name=iShares%20MSCI%20ACWI%20(Acc)&currency=EUR&currentPrice=104.69');
-    await expect(page.getByTestId('metric-quantity')).toHaveText(/^8[.,]844$/, { timeout: 15000 });
-    await expect(page.getByText(/4[.,]844 quote a €103[.,]22/)).toBeVisible();
-    await expect(page.getByText(/4 quote a €106[.,]00/)).toBeVisible();
+    await expect(page.getByTestId('metric-quantity')).toHaveText(/^8,844$/, { timeout: 15000 });
+    await expect(page.getByText(/4,844 quote a €103,22/)).toBeVisible();
+    await expect(page.getByText(/4 quote a €106,00/)).toBeVisible();
   });
 
   test('Schermata Modifica Transazione (/edit-transaction): gestione id inesistente', async ({ page }) => {

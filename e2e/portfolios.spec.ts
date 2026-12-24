@@ -49,16 +49,15 @@ test.describe('Portafogli E2E Browser Test', () => {
 
     const signInBtn = popup.locator('#sign-in');
     await expect(signInBtn).toBeEnabled({ timeout: 5000 });
-    await signInBtn.click();
 
     // Attendi la chiusura del popup e l'accesso alla dashboard autenticata
-    await popup.waitForEvent('close');
+    await Promise.all([popup.waitForEvent('close'), signInBtn.click()]);
     await expect(page).toHaveURL('/', { timeout: 20000 });
     await expect(page.getByRole('tab', { name: 'Tutti i portafogli' })).toBeVisible({ timeout: 20000 });
 
-    // 4. Verifica che "Gestisci" non sia nella barra dei portafogli e apri "Gestisci portafogli" dal menu
+    // 4. Verifica che "Gestisci" non sia nella barra dei portafogli e apri "Gestisci portafogli" da Altro
     await expect(page.getByRole('button', { name: 'Gestisci portafogli' })).not.toBeVisible();
-    await page.getByRole('button', { name: 'Apri il menu' }).click();
+    await page.getByRole('tab', { name: 'Altro' }).click();
     const manageBtn = page.getByRole('button', { name: 'Gestisci portafogli' });
     await expect(manageBtn).toBeVisible();
     await manageBtn.click();
@@ -103,6 +102,8 @@ test.describe('Portafogli E2E Browser Test', () => {
     // 10. Torna alla dashboard e verifica che le pillole siano presenti nella barra
     const backBtn = page.getByRole('button', { name: 'Torna indietro' });
     await backBtn.click();
+    await expect(page).toHaveURL('/altro');
+    await page.getByRole('tab', { name: 'Panoramica' }).click();
 
     // Cattura screenshot della dashboard con i portafogli
     await page.screenshot({ path: 'test-results/screenshots/dashboard.png', fullPage: true });
@@ -241,8 +242,7 @@ test.describe('Portafogli E2E Browser Test', () => {
     await emailInput.fill(testEmail);
     const signInBtn = popup.locator('#sign-in');
     await expect(signInBtn).toBeEnabled({ timeout: 5000 });
-    await signInBtn.click();
-    await popup.waitForEvent('close');
+    await Promise.all([popup.waitForEvent('close'), signInBtn.click()]);
 
     await expect(page).toHaveURL('/', { timeout: 20000 });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -282,7 +282,7 @@ test.describe('Portafogli E2E Browser Test', () => {
     // La quantità è 20 (specifica di Fondo Pensione, non 30 aggregata)
     await expect(page.getByTestId('metric-quantity')).toHaveText('20');
     // Il prezzo medio è 90 (specifico di Fondo Pensione, non 86.67 fuso)
-    await expect(page.getByTestId('metric-average-price')).toHaveText(/90[.,]00/);
+    await expect(page.getByTestId('metric-average-price')).toHaveText(/€90,00/);
 
     await page.screenshot({ path: 'test-results/screenshots/scenario-asset-detail-mobile.png', fullPage: true });
   });

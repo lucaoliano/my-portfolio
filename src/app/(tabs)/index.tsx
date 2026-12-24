@@ -1,62 +1,46 @@
-import { ThemeColors, withAlpha } from '../theme/colors';
-import { spacing } from '../theme/spacing';
-import { radii, continuousCurve } from '../theme/radius';
-import { shadows } from '../theme/shadows';
-import { Button } from '../components/ui/Button';
+import { ThemeColors, withAlpha } from '../../theme/colors';
+import { spacing } from '../../theme/spacing';
+import { radii, continuousCurve } from '../../theme/radius';
+import { Button } from '../../components/ui/Button';
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { View, Text, StyleSheet, FlatList, ActivityIndicator, TouchableOpacity, RefreshControl, Modal, Pressable, ScrollView } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { LogOut, Search, ChevronRight, ChevronDown, PieChart as PieChartIcon, Settings, Menu, X, User, Calculator, Cpu, Coins, Bell, Receipt, Landmark, RefreshCw, CheckCircle2, AlertCircle, FolderCog, Plus, Link2, Briefcase, Sun, Moon } from '../components/icons';
+import { Search, ChevronRight, ChevronDown, PieChart as PieChartIcon, Coins, Bell, RefreshCw, AlertCircle, AlertTriangle, Plus, Link2 } from '../../components/icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import { useAppTheme } from '../theme/ThemeContext';
-import { formatNumber, formatSignedCurrency } from '../utils/formatters';
-import { AssetCard } from '../components/AssetCard';
-import { MetricChip } from '../components/MetricChip';
-import { PieChartComponent } from '../components/PieChartComponent';
-import { PortfolioSkeleton } from '../components/PortfolioSkeleton';
-import { CopyableText } from '../components/CopyableText';
-import { HealthCheckSummaryRow } from '../components/PortfolioHealthCheckCard';
-import { auth, signOutAndClearData } from '../config/firebase';
-import { Coverage, GroupedPortfolio } from '../types';
+import { useAppTheme } from '../../theme/ThemeContext';
+import { formatNumber, formatSignedCurrency } from '../../utils/formatters';
+import { AssetCard } from '../../components/AssetCard';
+import { MetricChip } from '../../components/MetricChip';
+import { PieChartComponent } from '../../components/PieChartComponent';
+import { PortfolioSkeleton } from '../../components/PortfolioSkeleton';
+import { CopyableText } from '../../components/CopyableText';
+import { HealthCheckSummaryRow } from '../../components/PortfolioHealthCheckCard';
+import { auth } from '../../config/firebase';
+import { Coverage, GroupedPortfolio } from '../../types';
 
-import type { YahooQuote } from '../services/yahooFinance';
-import { usePortfolioOverview } from '../hooks/usePortfolioOverview';
-import { usePortfolioHistory, HistorySnapshot } from '../hooks/usePortfolioHistory';
-import { PortfolioTrendChart, TimeframeKey } from '../components/PortfolioTrendChart';
-import { useScalablePriceAlerts } from '../hooks/useScalablePriceAlerts';
-import { calculateCashYield, interestCapFor } from '../utils/cashInterest';
-import { getTriggeredAlerts, getApproachingAlerts } from '../utils/priceAlerts';
-import { syncScalablePortfolio, saveScalableConfig } from '../services/scalableMcp';
-import { usePeriodSeries } from '../hooks/usePeriodSeries';
-import { scalableOtherAccountsTotal } from '../utils/scalableInsights';
-import { PERIODS, ScalablePeriodKey, PeriodResult, computePeriodPerformance, nowEurByPriceKey, periodStart } from '../utils/periodPerformance';
+import type { YahooQuote } from '../../services/yahooFinance';
+import { usePortfolioOverview } from '../../hooks/usePortfolioOverview';
+import { usePortfolioHistory, HistorySnapshot } from '../../hooks/usePortfolioHistory';
+import { PortfolioTrendChart, TimeframeKey } from '../../components/PortfolioTrendChart';
+import { useScalablePriceAlerts } from '../../hooks/useScalablePriceAlerts';
+import { calculateCashYield, interestCapFor } from '../../utils/cashInterest';
+import { getTriggeredAlerts, getApproachingAlerts } from '../../utils/priceAlerts';
+import { saveScalableConfig } from '../../services/scalableMcp';
+import { usePeriodSeries } from '../../hooks/usePeriodSeries';
+import { calculateNetWorth } from '../../utils/netWorth';
+import { NetWorthCard } from '../../components/dashboard/NetWorthCard';
+import { SyncBanner } from '../../components/dashboard/SyncBanner';
+import { useScalableSync } from '../../hooks/useScalableSync';
+import { useWideLayout } from '../../hooks/useWideLayout';
+import { dashboardColumn } from '../../theme/layout';
+import { PERIODS, ScalablePeriodKey, PeriodResult, computePeriodPerformance, nowEurByPriceKey, periodStart } from '../../utils/periodPerformance';
 
 // Oltre questa distanza di scroll il bilancio esce dallo schermo e il titolo della barra lo riprende
 const COMPACT_HEADER_OFFSET = 96;
 // Pull-to-refresh manuale per la PWA su iOS, dove RefreshControl non esiste
 const PWA_PULL_THRESHOLD = -70;
-
-const isSessionError = (msg: string) => {
-  const m = msg.toLowerCase();
-  return (
-    m.includes('missing or invalid credentials') ||
-    m.includes('scaduta') ||
-    m.includes('unauthenticated') ||
-    m.includes('token refresh fallito')
-  );
-};
-
-/** Messaggi per l'utente: mai il testo tecnico del backend. */
-const friendlySyncError = (msg: string) => {
-  if (isSessionError(msg)) return 'Sessione Scalable scaduta: tocca qui per ricollegare il conto.';
-  const m = msg.toLowerCase();
-  if (m.includes('network') || m.includes('fetch') || m.includes('unavailable') || m.includes('deadline')) {
-    return 'Sincronizzazione non riuscita: Scalable non risponde. I dati mostrati sono quelli dell\'ultima sincronizzazione.';
-  }
-  return 'Sincronizzazione non riuscita. I dati mostrati sono quelli dell\'ultima sincronizzazione.';
-};
 
 // Stesso riferimento a ogni render: lo storico non deve vedere prezzi "nuovi" a vuoto
 const NO_PRICES: Record<string, number | null> = {};
@@ -70,7 +54,8 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 const signedPercent = (value: number) => `${value >= 0 ? '+' : ''}${formatNumber(value)}%`;
 
 export const PortfolioScreen = () => {
-  const { colors, theme, preference, toggleTheme } = useAppTheme();
+  const { colors } = useAppTheme();
+  const isWide = useWideLayout();
   const styles = getStyles(colors);
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -198,80 +183,17 @@ export const PortfolioScreen = () => {
     return { portfolio: run(transactions), groups, assets };
   }, [activePeriod, periodSeries, nowEurByKey, transactions, firstTxDate]);
   const [compositionGroup, setCompositionGroup] = useState<GroupedPortfolio | null>(null);
-  const [menuVisible, setMenuVisible] = useState(false);
   const [showCompactTitle, setShowCompactTitle] = useState(false);
   const [incompleteVisible, setIncompleteVisible] = useState(false);
   const pullTriggeredRef = useRef(false);
 
-  // Scalable Sync Feedback & State
-  const [scalableSyncing, setScalableSyncing] = useState(false);
-  const [syncBanner, setSyncBanner] = useState<{
-    message: string;
-    type: 'syncing' | 'success' | 'partial' | 'error';
-    sessionExpired?: boolean;
-  } | null>(null);
   const autoSyncTriggeredRef = useRef(false);
-  const bannerTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearBannerTimeout = () => {
-    if (bannerTimeoutRef.current) {
-      clearTimeout(bannerTimeoutRef.current);
-      bannerTimeoutRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      clearBannerTimeout();
-    };
-  }, []);
-
-  const handleSyncScalable = async (isAuto = false) => {
-    if (scalableSyncing) return;
-    setScalableSyncing(true);
-    clearBannerTimeout();
-    setSyncBanner({
-      type: 'syncing',
-      message: isAuto
-        ? 'Sincronizzazione automatica con Scalable in corso…'
-        : 'Sincronizzazione con Scalable in corso…'
-    });
-
-    try {
-      const res = await syncScalablePortfolio({ targetGroup: 'Scalable' });
-      // I prezzi aggiornati arrivano in scalable_quotes: ricarica le quotazioni prima di chiudere lo spinner di sync
-      await refreshQuotes(false);
-
-      const parts: string[] = [];
-      if (res.importedCount > 0) {
-        parts.push(plural(res.importedCount, 'nuova transazione', 'nuove transazioni'));
-      }
-      if (res.deduplicatedCount && res.deduplicatedCount > 0) {
-        parts.push(plural(res.deduplicatedCount, 'duplicato unificato', 'duplicati unificati'));
-      }
-
-      if (res.incompleteSections?.length) {
-        // Resta visibile finché l'utente non lo chiude, come gli errori
-        const detail = parts.length > 0 ? `${parts.join(', ')}. ` : '';
-        setSyncBanner({
-          type: 'partial',
-          message: `Sincronizzazione parziale: ${detail}Scalable non ha risposto per alcuni dati, che restano quelli dell'ultima volta.`,
-        });
-      } else {
-        const successDetail = parts.length > 0 ? parts.join(', ') : 'portafoglio e liquidità aggiornati';
-        setSyncBanner({ type: 'success', message: `Scalable sincronizzato: ${successDetail}` });
-        bannerTimeoutRef.current = setTimeout(() => setSyncBanner(null), 4500);
-      }
-    } catch (err: unknown) {
-      const msg = (err as Error)?.message || '';
-      console.error('Errore sincronizzazione Scalable:', err);
-      // Gli errori restano visibili finché l'utente non li chiude o riprova: un'occhiata non deve perderli
-      setSyncBanner({ type: 'error', message: friendlySyncError(msg), sessionExpired: isSessionError(msg) });
-    } finally {
-      setScalableSyncing(false);
-      setAutoSyncSettled(true);
-    }
-  };
+  const {
+    syncing: scalableSyncing,
+    banner: syncBanner,
+    sync: handleSyncScalable,
+    dismiss: dismissSyncBanner,
+  } = useScalableSync(() => refreshQuotes(false), () => setAutoSyncSettled(true));
 
   // Sui prezzi salvati non si annuncia "soglia raggiunta": restano solo gli stati dichiarati da Scalable
   const alertQuotes = quotesState.provisional ? NO_QUOTES : quotes;
@@ -332,14 +254,6 @@ export const PortfolioScreen = () => {
       await AsyncStorage.setItem('collapsedGroups', JSON.stringify(Array.from(next)));
     } catch (e) {
       console.error("Errore nel salvataggio dei gruppi chiusi:", e);
-    }
-  };
-
-  const handleLogout = async () => {
-    try {
-      await signOutAndClearData();
-    } catch (error) {
-      console.error("Errore logout:", error);
     }
   };
 
@@ -416,10 +330,10 @@ export const PortfolioScreen = () => {
     : globalTotalValue;
 
   const formatWhen = (d: Date, prefix: { today: string; other: string }) => {
-    const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const timeStr = d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
     return d.toDateString() === new Date().toDateString()
       ? `${prefix.today} ${timeStr}`
-      : `${prefix.other} ${d.toLocaleDateString([], { day: '2-digit', month: '2-digit' })} alle ${timeStr}`;
+      : `${prefix.other} ${d.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit' })} alle ${timeStr}`;
   };
 
   const isToday = (d: Date) => d.toDateString() === new Date().toDateString();
@@ -547,7 +461,9 @@ export const PortfolioScreen = () => {
   };
 
   const hasTriggeredAlerts = triggeredAlerts.length > 0;
-  const syncIconOnly = showCompactTitle && transactions.length > 0;
+  // Con due colonne il bilancio resta sempre visibile: la barra non lo riprende
+  const compactHeader = !isWide && showCompactTitle;
+  const syncIconOnly = compactHeader && transactions.length > 0;
   const alertCount = hasTriggeredAlerts ? triggeredAlerts.length : approachingAlerts.length;
 
   // Una sola riga di stato: l'ora dei prezzi. La sync Scalable compare solo se non è di oggi
@@ -556,7 +472,11 @@ export const PortfolioScreen = () => {
   if (isScalableConnected && lastSyncLabel && lastSyncDate && !isToday(lastSyncDate)) statusParts.push(lastSyncLabel);
   const activePortfolio = portfolios.find(p => p.id === selectedPortfolioId);
   const portfolioPrefix = activePortfolio && selectedPortfolioId !== 'all' ? `${activePortfolio.name} · ` : '';
-  const otherAccountsTotal = scalableOtherAccountsTotal(scalableConfig);
+  // Patrimonio complessivo: solo nella vista globale, con il conto collegato
+  const netWorth = isScalableConnected && !isSubPortfolio
+    ? calculateNetWorth(globalTotalValue, scalableConfig, fxMissingSymbols.length)
+    : null;
+  const mismatchCount = isScalableConnected ? scalableConfig?.positionMismatches?.length ?? 0 : 0;
   const cashExcluded = scalableCash > 0 && !includeCashInTotal;
   const heroLabel = cashExcluded ? `${portfolioPrefix}Valore dei titoli` : `${portfolioPrefix}Bilancio totale`;
   const unreachable = quotesError ? 'servizio prezzi non raggiungibile' : 'cambio non disponibile';
@@ -691,7 +611,7 @@ export const PortfolioScreen = () => {
     </View>
   ) : null;
 
-  const listHeader = (
+  const summary = (
     <View style={styles.header}>
       <Text style={styles.headerSubtitle}>{heroLabel}</Text>
       <CopyableText
@@ -768,6 +688,14 @@ export const PortfolioScreen = () => {
         </View>
       )}
 
+      {netWorth?.visible && (
+        <NetWorthCard
+          netWorth={netWorth}
+          cashInBalance={includeCashInTotal && scalableCash > 0}
+          onPress={() => router.push('/integrations/scalable')}
+        />
+      )}
+
       {/* Liquidità Scalable: una riga, il dettaglio è nella schermata dell'integrazione */}
       {isScalableConnected && (
         <TouchableOpacity
@@ -791,22 +719,17 @@ export const PortfolioScreen = () => {
         </TouchableOpacity>
       )}
 
-      {/* Wealth e previdenza: conti separati, mai sommati al totale dei titoli */}
-      {isScalableConnected && !isSubPortfolio && otherAccountsTotal > 0 && (
+      {mismatchCount > 0 && (
         <TouchableOpacity
-          style={styles.cashRow}
+          style={styles.mismatchRow}
           onPress={() => router.push('/integrations/scalable')}
-          activeOpacity={0.7}
           accessibilityRole="button"
-          accessibilityLabel={`Wealth e previdenza Scalable €${formatNumber(otherAccountsTotal)}, non inclusi nel totale`}
         >
-          <Coins size={18} color={colors.scalable} style={{ marginRight: 10 }} />
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.cashRowTitle}>Wealth e previdenza</Text>
-            <Text style={styles.cashRowDetail}>Non inclusi nel totale</Text>
-          </View>
-          <Text style={styles.cashRowValue}>€{formatNumber(otherAccountsTotal)}</Text>
-          <ChevronRight size={16} color={colors.textSecondary} style={{ marginLeft: 4 }} />
+          <AlertTriangle size={15} color={colors.warning} />
+          <Text style={styles.mismatchText} numberOfLines={1}>
+            Quantità diverse da Scalable: {plural(mismatchCount, 'titolo', 'titoli')}
+          </Text>
+          <ChevronRight size={16} color={colors.warning} />
         </TouchableOpacity>
       )}
 
@@ -856,8 +779,15 @@ export const PortfolioScreen = () => {
           </Text>
         </TouchableOpacity>
       )}
-      {transactions.length > 0 && groupsSectionHeader}
     </View>
+  );
+
+  // Su schermi larghi il riassunto sta nella colonna a sinistra e l'elenco a destra
+  const listHeader = (
+    <>
+      {!isWide && summary}
+      {transactions.length > 0 && <View style={styles.groupsHeaderWrap}>{groupsSectionHeader}</View>}
+    </>
   );
 
   const listFooter = allAssets.length > 0 ? (
@@ -876,30 +806,11 @@ export const PortfolioScreen = () => {
     </View>
   ) : undefined;
 
-  const menuItems: { label: string; icon: React.ReactNode; onPress: () => void }[] = [
-    { label: 'Profilo', icon: <User size={24} color={colors.text} />, onPress: () => router.push('/profile') },
-    { label: 'Simulatore PAC', icon: <Calculator size={24} color={colors.text} />, onPress: () => router.push('/pac-calculator' as never) },
-    { label: 'Zainetto fiscale', icon: <Receipt size={24} color={colors.text} />, onPress: () => router.push('/tax-report' as never) },
-    { label: 'Bollo e IVAFE', icon: <Landmark size={24} color={colors.text} />, onPress: () => router.push('/wealth-tax' as never) },
-    { label: 'Gestisci portafogli', icon: <Briefcase size={24} color={colors.text} />, onPress: () => router.push('/manage-portfolios' as never) },
-    { label: 'Gestisci gruppi', icon: <FolderCog size={24} color={colors.text} />, onPress: () => router.push('/manage-groups') },
-    { label: 'Integrazioni broker', icon: <Cpu size={24} color={colors.text} />, onPress: () => router.push('/integrations' as never) },
-    { label: 'Impostazioni', icon: <Settings size={24} color={colors.text} />, onPress: () => router.push('/settings' as never) },
-  ];
-
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <View style={[styles.topBar, showCompactTitle && styles.topBarScrolled]}>
+      <View style={[styles.topBar, compactHeader && styles.topBarScrolled]}>
         <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, minWidth: 0 }}>
-          <TouchableOpacity
-            style={styles.iconButton}
-            onPress={() => setMenuVisible(true)}
-            accessibilityRole="button"
-            accessibilityLabel="Apri il menu"
-          >
-            <Menu size={26} color={colors.text} />
-          </TouchableOpacity>
-          {showCompactTitle && transactions.length > 0 ? (
+          {compactHeader && transactions.length > 0 ? (
             <View
               style={styles.compactTitle}
               accessible
@@ -934,7 +845,6 @@ export const PortfolioScreen = () => {
               }}
               disabled={scalableSyncing}
               activeOpacity={0.7}
-              hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={
                 scalableConfig?.status === 'expired'
@@ -985,6 +895,7 @@ export const PortfolioScreen = () => {
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={dashboardColumn}
           contentContainerStyle={styles.portfolioScroll}
           accessibilityRole="tablist"
           aria-label="Portafogli"
@@ -1070,7 +981,14 @@ export const PortfolioScreen = () => {
           )}
         </View>
       ) : (
+        <View style={[styles.columns, isWide && styles.columnsWide]}>
+        {isWide && (
+          <ScrollView style={styles.summaryColumn} contentContainerStyle={styles.summaryContent}>
+            {summary}
+          </ScrollView>
+        )}
         <FlatList
+          style={styles.list}
           data={sections}
           keyExtractor={(item) => item.groupName}
           ListHeaderComponent={listHeader}
@@ -1237,69 +1155,18 @@ export const PortfolioScreen = () => {
           scrollEventThrottle={16}
           contentContainerStyle={styles.listContent}
         />
+        </View>
       )}
 
-      {/* Stato della sincronizzazione: toast in basso, così non copre il bilancio totale */}
       {syncBanner && (
-        <View
-          style={[
-            styles.syncBanner,
-            { bottom: insets.bottom + spacing.lg },
-            syncBanner.type === 'syncing' && styles.syncBannerSyncing,
-            syncBanner.type === 'success' && styles.syncBannerSuccess,
-            syncBanner.type === 'partial' && styles.syncBannerPartial,
-            syncBanner.type === 'error' && styles.syncBannerError,
-          ]}
-          accessibilityLiveRegion="polite"
-          accessibilityRole={syncBanner.type === 'error' ? 'alert' : undefined}
-        >
-          <TouchableOpacity
-            style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
-            onPress={() => {
-              if (syncBanner.sessionExpired) {
-                router.push('/integrations/scalable');
-              }
-            }}
-            disabled={!syncBanner.sessionExpired}
-            activeOpacity={0.7}
-            accessibilityRole={syncBanner.sessionExpired ? 'button' : 'text'}
-            accessibilityHint={syncBanner.sessionExpired ? 'Apre la schermata per ricollegare Scalable' : undefined}
-          >
-            {syncBanner.type === 'syncing' ? (
-              <ActivityIndicator size="small" color={colors.scalable} style={{ marginRight: 10 }} />
-            ) : syncBanner.type === 'success' ? (
-              <CheckCircle2 size={18} color={colors.positive} style={{ marginRight: 10 }} />
-            ) : (
-              <AlertCircle size={18} color={syncBanner.type === 'partial' ? colors.warning : colors.negative} style={{ marginRight: 10 }} />
-            )}
-            <Text style={styles.syncBannerText}>{syncBanner.message}</Text>
-          </TouchableOpacity>
-
-          {syncBanner.type === 'error' && !syncBanner.sessionExpired && (
-            <TouchableOpacity
-              style={styles.syncRetryBtn}
-              onPress={() => handleSyncScalable(false)}
-              hitSlop={6}
-              accessibilityRole="button"
-            >
-              <Text style={styles.syncRetryBtnText}>Riprova</Text>
-            </TouchableOpacity>
-          )}
-
-          {syncBanner.type !== 'syncing' && (
-            <TouchableOpacity
-              style={styles.bannerClose}
-              onPress={() => {
-                clearBannerTimeout();
-                setSyncBanner(null);
-              }}
-              accessibilityRole="button"
-              accessibilityLabel="Chiudi messaggio"
-            >
-              <X size={16} color={colors.textSecondary} />
-            </TouchableOpacity>
-          )}
-        </View>
+        <SyncBanner
+          banner={syncBanner}
+          // Con la barra in basso il margine di sicurezza è già suo
+          bottom={(isWide ? insets.bottom : 0) + spacing.lg}
+          onReconnect={() => router.push('/integrations/scalable')}
+          onRetry={() => handleSyncScalable(false)}
+          onClose={dismissSyncBanner}
+        />
       )}
 
       </View>
@@ -1358,75 +1225,6 @@ export const PortfolioScreen = () => {
         </Pressable>
       </Modal>
 
-      {/* Modal Hamburger Menu */}
-      <Modal
-        visible={menuVisible}
-        transparent={true}
-        animationType="fade"
-        onRequestClose={() => setMenuVisible(false)}
-      >
-        <Pressable style={styles.drawerOverlay} onPress={() => setMenuVisible(false)} accessibilityLabel="Chiudi il menu">
-          <View style={styles.drawerContent} onStartShouldSetResponder={() => true}>
-            <View style={styles.menuHeader}>
-              <Text style={styles.menuTitle} accessibilityRole="header">Menu</Text>
-              <TouchableOpacity
-                onPress={() => setMenuVisible(false)}
-                style={styles.iconButton}
-                accessibilityRole="button"
-                accessibilityLabel="Chiudi il menu"
-              >
-                <X size={24} color={colors.text} />
-              </TouchableOpacity>
-            </View>
-
-            {menuItems.map(item => (
-              <TouchableOpacity
-                key={item.label}
-                style={styles.menuItem}
-                onPress={() => {
-                  setMenuVisible(false);
-                  item.onPress();
-                }}
-                accessibilityRole="button"
-              >
-                <View style={styles.menuItemIcon}>{item.icon}</View>
-                <Text style={styles.menuItemText}>{item.label}</Text>
-              </TouchableOpacity>
-            ))}
-
-            <TouchableOpacity
-              style={styles.menuItem}
-              onPress={() => {
-                void toggleTheme();
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={`Passa al tema ${theme === 'dark' ? 'chiaro' : 'scuro'}`}
-            >
-              <View style={styles.menuItemIcon}>
-                {theme === 'dark' ? <Sun size={24} color={colors.text} /> : <Moon size={24} color={colors.text} />}
-              </View>
-              <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Text style={styles.menuItemText}>Tema</Text>
-                <Text style={{ fontSize: 14, color: colors.textSecondary }}>
-                  {preference === 'automatic' ? 'Sistema' : theme === 'dark' ? 'Scuro' : 'Chiaro'}
-                </Text>
-              </View>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.menuItem, { borderBottomWidth: 0 }]}
-              onPress={() => {
-                setMenuVisible(false);
-                handleLogout();
-              }}
-              accessibilityRole="button"
-            >
-              <View style={styles.menuItemIcon}><LogOut size={24} color={colors.negative} /></View>
-              <Text style={[styles.menuItemText, { color: colors.negative }]}>Esci</Text>
-            </TouchableOpacity>
-          </View>
-        </Pressable>
-      </Modal>
     </SafeAreaView>
   );
 };
@@ -1437,6 +1235,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.background,
   },
   topBar: {
+    ...dashboardColumn,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -1463,14 +1262,14 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     gap: 8,
   },
   portfolioPill: {
-    minHeight: 32,
+    minHeight: 44,
     backgroundColor: colors.inputBackground,
     borderWidth: 1,
     borderColor: 'transparent',
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     justifyContent: 'center',
     alignItems: 'center',
-    borderRadius: 16,
+    borderRadius: 22,
   },
   portfolioPillActive: {
     backgroundColor: colors.card,
@@ -1499,15 +1298,16 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     marginRight: 4,
   },
   topBarTitle: {
+    lineHeight: 44,
     color: colors.text,
     fontSize: 22,
     fontWeight: 'bold',
-    marginLeft: 4,
+    marginLeft: 8,
   },
   compactTitle: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    marginLeft: 4,
+    marginLeft: 8,
     flexShrink: 1,
   },
   compactTitleValue: {
@@ -1526,9 +1326,11 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
   scalableTopBarBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 32,
-    paddingHorizontal: 12,
-    borderRadius: 16,
+    minHeight: 44,
+    minWidth: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: withAlpha(colors.scalable, 0.4),
     backgroundColor: withAlpha(colors.scalable, 0.1),
@@ -1546,68 +1348,6 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: colors.scalable,
-  },
-  syncBanner: {
-    position: 'absolute',
-    left: spacing.lg,
-    right: spacing.lg,
-    maxWidth: 560,
-    alignSelf: 'center',
-    zIndex: 10,
-    boxShadow: shadows.floating,
-    paddingVertical: spacing.sm,
-    paddingLeft: 14,
-    paddingRight: 4,
-    borderRadius: radii.md,
-    ...continuousCurve,
-    borderWidth: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  syncBannerSyncing: {
-    backgroundColor: colors.scalableSurface,
-    borderColor: withAlpha(colors.scalable, 0.35),
-  },
-  syncBannerSuccess: {
-    backgroundColor: colors.card,
-    borderColor: withAlpha(colors.positive, 0.35),
-  },
-  syncBannerPartial: {
-    backgroundColor: colors.card,
-    borderColor: withAlpha(colors.warning, 0.35),
-  },
-  syncBannerError: {
-    backgroundColor: colors.negativeSurface,
-    borderColor: withAlpha(colors.negative, 0.35),
-  },
-  syncBannerText: {
-    flex: 1,
-    fontSize: 13,
-    lineHeight: 18,
-    fontWeight: '600',
-    color: colors.text,
-  },
-  // Bottone a contorno: il testo chiaro su rosso pieno non arrivava a 3:1 nel tema scuro
-  syncRetryBtn: {
-    minHeight: 32,
-    justifyContent: 'center',
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: colors.negative,
-    marginLeft: 8,
-  },
-  syncRetryBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.text,
-  },
-  bannerClose: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   header: {
     paddingHorizontal: 20,
@@ -1812,35 +1552,37 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     textAlign: 'center',
     marginBottom: 24,
   },
-  emptyPrimaryButton: {
+  columns: {
+    ...dashboardColumn,
+    flex: 1,
+  },
+  columnsWide: {
+    flexDirection: 'row',
+  },
+  summaryColumn: {
+    flex: 1,
+  },
+  summaryContent: {
+    paddingBottom: 32,
+  },
+  list: {
+    flex: 1,
+  },
+  groupsHeaderWrap: {
+    paddingHorizontal: 20,
+  },
+  mismatchRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    alignSelf: 'stretch',
-    height: 50,
-    borderRadius: 25,
-    backgroundColor: colors.positive,
+    gap: spacing.sm,
+    minHeight: 44,
+    marginTop: spacing.sm,
   },
-  emptyPrimaryButtonText: {
-    color: colors.onAccent,
-    fontSize: 16,
+  mismatchText: {
+    flex: 1,
+    fontSize: 13,
     fontWeight: '600',
-  },
-  emptySecondaryButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    alignSelf: 'stretch',
-    height: 50,
-    borderRadius: 25,
-    borderWidth: 1,
-    borderColor: colors.border,
-    marginTop: 12,
-  },
-  emptySecondaryButtonText: {
-    color: colors.text,
-    fontSize: 16,
-    fontWeight: '600',
+    color: colors.warning,
   },
   listContent: {
     paddingBottom: 32,
@@ -1929,48 +1671,6 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
   closeButtonText: {
     color: colors.text,
     fontWeight: 'bold',
-  },
-  drawerOverlay: {
-    flex: 1,
-    backgroundColor: colors.overlay,
-    justifyContent: 'flex-start',
-    alignItems: 'flex-start',
-  },
-  drawerContent: {
-    backgroundColor: colors.card,
-    width: '75%',
-    maxWidth: 300,
-    height: '100%',
-    padding: 24,
-    paddingTop: 60,
-    borderTopRightRadius: 16,
-    borderBottomRightRadius: 16,
-  },
-  menuHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 16,
-  },
-  menuTitle: {
-    color: colors.text,
-    fontSize: 22,
-    fontWeight: 'bold',
-  },
-  menuItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 56,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-  menuItemIcon: {
-    marginRight: 16,
-  },
-  menuItemText: {
-    color: colors.text,
-    fontSize: 17,
-    fontWeight: '500',
   },
   priceAlertBanner: {
     backgroundColor: colors.card,

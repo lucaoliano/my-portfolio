@@ -10,6 +10,7 @@ import { radii, continuousCurve } from '../theme/radius';
 import { ThemedText } from '../components/ui/ThemedText';
 import { useBiometrics } from '../hooks/useBiometrics';
 import { auth } from '../config/firebase';
+import { contentColumn } from '../theme/layout';
 
 export default function SettingsScreen() {
   const { colors, preference, setPreference } = useAppTheme();
@@ -124,6 +125,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
+    ...contentColumn,
     paddingHorizontal: spacing.screenPaddingHorizontal,
     paddingTop: spacing.lg,
     paddingBottom: spacing.huge,

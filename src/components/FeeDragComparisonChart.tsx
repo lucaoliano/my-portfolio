@@ -5,6 +5,7 @@ import { ThemeColors, withAlpha } from '../theme/colors';
 import { useAppTheme } from '../theme/ThemeContext';
 import { formatNumber, formatDecimal } from '../utils/formatters';
 import { PacParams, calculatePAC, accumulationOnly } from '../utils/pacCalculator';
+import { layout } from '../theme/layout';
 
 const SVG_FONT = 'system-ui, -apple-system, sans-serif';
 
@@ -36,7 +37,7 @@ export const FeeDragComparisonChart: React.FC<FeeDragComparisonChartProps> = ({
   const { colors } = useAppTheme();
   const styles = getStyles(colors);
   const { width: screenWidth } = useWindowDimensions();
-  const width = Math.max(300, screenWidth - 32);
+  const width = Math.max(300, Math.min(screenWidth, layout.contentMaxWidth) - 32);
 
   const chartData = useMemo(() => {
     // Stessi parametri di calculateFeeDrag: sola fase di accumulo, bollo come impostato dall'utente

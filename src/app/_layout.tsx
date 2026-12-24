@@ -276,7 +276,7 @@ function InnerLayout() {
           }}
         >
           <Stack.Screen name="login" />
-          <Stack.Screen name="index" />
+          <Stack.Screen name="(tabs)" />
           <Stack.Screen name="search" options={{ presentation: 'modal' }} />
           <Stack.Screen name="manage-groups" options={{ presentation: 'modal' }} />
           <Stack.Screen name="manage-portfolios" options={{ presentation: 'modal' }} />

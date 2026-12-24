@@ -15,7 +15,7 @@ import { useRouter } from 'expo-router';
 import { Copy, Check, Plus, Trash2, AlertCircle } from './icons';
 import { ScreenHeader } from './ScreenHeader';
 import * as Clipboard from 'expo-clipboard';
-import { addDoc, collection, deleteDoc, doc, getDoc, updateDoc } from 'firebase/firestore';
+import { addDoc, collection, deleteDoc, doc, getDoc, updateDoc, setDoc } from 'firebase/firestore';
 
 import { useAppTheme } from '../theme/ThemeContext';
 import { ThemeColors, withAlpha } from '../theme/colors';
@@ -29,6 +29,7 @@ import { getHistoricalQuote, HistoricalQuote } from '../services/yahooFinance';
 import { formatDate, formatInputNumber, formatNumber, formatQuantity, parseLocalNumber } from '../utils/formatters';
 import { Portfolio, Transaction } from '../types';
 import { getPortfolioGroups, addPortfolioGroup, cleanPortfolios } from '../utils/portfolioManager';
+import { contentColumn } from '../theme/layout';
 
 const CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF'];
 const ISIN_PATTERN = /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/;
@@ -286,7 +287,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ mode, symbol, 
           await updateDoc(doc(db, 'portfolios', userId, 'transactions', initial.id), changed);
         }
       }
-      if (fromSearch) router.navigate('/');
+      if (fromSearch) router.dismissTo('/');
       else if (router.canGoBack()) router.back();
       else router.replace('/');
     } catch (err) {
@@ -344,10 +345,11 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ mode, symbol, 
         const result = addPortfolioGroup(portfoliosList, activePid, groupName);
         if (!result.error) {
           setPortfoliosList(result.portfolios);
-          updateDoc(doc(db, 'portfolios', userId, 'settings', 'preferences'), {
+          // Le preferenze possono non esistere ancora, se si arriva qui senza passare dalla panoramica
+          setDoc(doc(db, 'portfolios', userId, 'settings', 'preferences'), {
             portfolios: result.portfolios,
             groups: Array.from(new Set([...allGroups, groupName])),
-          }).catch(err => console.error('Impossibile salvare il nuovo gruppo:', err));
+          }, { merge: true }).catch(err => console.error('Impossibile salvare il nuovo gruppo:', err));
         }
       }
     }
@@ -654,7 +656,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ mode, symbol, 
 const getStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  content: { padding: spacing.screenPaddingHorizontal, paddingBottom: spacing.huge },
+  content: { ...contentColumn, padding: spacing.screenPaddingHorizontal, paddingBottom: spacing.huge },
   assetHeader: { alignItems: 'center', marginTop: spacing.xs, marginBottom: spacing.xl },
   name: { color: colors.text, fontSize: 20, fontWeight: '700', textAlign: 'center' },
   symbolButton: { flexDirection: 'row', alignItems: 'center', minHeight: 44, paddingHorizontal: spacing.md },

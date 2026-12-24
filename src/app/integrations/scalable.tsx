@@ -45,10 +45,12 @@ import { useScalablePriceAlerts } from '../../hooks/useScalablePriceAlerts';
 import { useScalableExtras } from '../../hooks/useScalableExtras';
 import { usePortfolioOverview } from '../../hooks/usePortfolioOverview';
 import { useScalableTaxReport } from '../../hooks/useScalableTaxReport';
+import { PositionMismatchCard } from '../../components/PositionMismatchCard';
 import { monthYear } from '../../utils/scalableInsights';
 import { evaluateAllAlerts } from '../../utils/priceAlerts';
 import { calculateCashYield, interestCapFor, SCALABLE_INTEREST_PLANS, ScalableInterestPlanId } from '../../utils/cashInterest';
 import { frequencyLabel, monthlyEquivalent } from '../../utils/savingsPlans';
+import { contentColumn } from '../../theme/layout';
 
 type Notice = { text: string; tone: 'info' | 'success' | 'error' } | null;
 
@@ -110,7 +112,8 @@ export default function ScalableIntegrationScreen() {
     loadingChart,
     loadPortfolioChart,
   } = useScalableExtras(userId);
-  const { transactions, quotesState, settings } = usePortfolioOverview(userId);
+  // Lo zainetto fiscale qui sotto considera i movimenti di tutti i depositi
+  const { transactions, quotesState, settings } = usePortfolioOverview(userId, undefined, { allDeposits: true });
   const { taxReport } = useScalableTaxReport(userId, transactions);
   const currentQuoteSource: ScalableQuoteSource = settings?.scalableQuoteSource || 'CONSOLIDATED';
 
@@ -535,6 +538,7 @@ export default function ScalableIntegrationScreen() {
         ) : (
           /* ===== Collegato (o sessione scaduta) ===== */
           <>
+            <PositionMismatchCard mismatches={config?.positionMismatches} />
             <View style={[styles.card, isExpired && styles.cardWarning]}>
               <View style={styles.rowCenter}>
                 {isExpired
@@ -764,7 +768,7 @@ export default function ScalableIntegrationScreen() {
             {otherAccounts.length > 0 && (
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>Wealth e previdenza</Text>
-                <Text style={styles.muted}>Conti gestiti da Scalable. Non sono inclusi nel totale della panoramica.</Text>
+                <Text style={styles.muted}>Conti gestiti da Scalable. Contano nel Patrimonio totale, non nel Bilancio totale.</Text>
                 {otherAccounts.map(account => (
                   <View key={account.id} style={styles.listRow}>
                     <View style={{ flex: 1, minWidth: 0 }}>
@@ -1081,7 +1085,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  content: { padding: 16, paddingBottom: 48 },
+  content: { ...contentColumn, padding: 16, paddingBottom: 48 },
   card: { backgroundColor: colors.card, borderRadius: 16, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: colors.border },
   cardWarning: { backgroundColor: colors.warningSurface },
   cardTitle: { fontSize: 17, fontWeight: '700', color: colors.text, marginBottom: 6 },

@@ -11,6 +11,7 @@ import { usePortfolioOverview } from '../hooks/usePortfolioOverview';
 import { PortfolioHealthCheckCard } from '../components/PortfolioHealthCheckCard';
 import { PortfolioSkeleton } from '../components/PortfolioSkeleton';
 import { formatNumber } from '../utils/formatters';
+import { contentColumn } from '../theme/layout';
 
 /** Analisi dettagliata della salute del portafoglio, aperta dalla riga compatta in dashboard. */
 export default function HealthCheckScreen() {
@@ -58,6 +59,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.background,
   },
   content: {
+    ...contentColumn,
     padding: spacing.screenPaddingHorizontal,
     paddingBottom: spacing.huge,
   },

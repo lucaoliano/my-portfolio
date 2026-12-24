@@ -196,13 +196,14 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({
             <TouchableOpacity
               key={r.key}
               onPress={() => onChangeRange(r.key)}
-              style={[styles.rangeButton, selected && { backgroundColor: colors.text }]}
+              style={styles.rangeButton}
               accessibilityRole="tab"
               aria-selected={selected}
               accessibilityLabel={r.key}
-              hitSlop={{ top: 8, bottom: 8, left: 2, right: 2 }}
             >
-              <Text style={[styles.rangeText, selected && { color: colors.background }]}>{r.key}</Text>
+              <View style={[styles.rangePill, selected && { backgroundColor: colors.text }]}>
+                <Text style={[styles.rangeText, selected && { color: colors.background }]}>{r.key}</Text>
+              </View>
             </TouchableOpacity>
           );
         })}
@@ -223,11 +224,17 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     marginTop: 12,
   },
   rangeButton: {
+    minHeight: 44,
+    minWidth: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rangePill: {
     minHeight: 28,
     minWidth: 44,
     alignItems: 'center',
-    paddingHorizontal: 12,
     justifyContent: 'center',
+    paddingHorizontal: 12,
     borderRadius: 14,
   },
   rangeText: {

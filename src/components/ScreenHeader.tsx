@@ -6,6 +6,7 @@ import { useAppTheme } from '../theme/ThemeContext';
 import { spacing } from '../theme/spacing';
 import { radii, continuousCurve } from '../theme/radius';
 import { ThemedText } from './ui/ThemedText';
+import { contentColumn } from '../theme/layout';
 
 export interface ScreenHeaderProps {
   title?: string;
@@ -58,6 +59,7 @@ export const ScreenHeader: React.FC<ScreenHeaderProps> = ({
       ]}
       testID={testID}
     >
+      <View style={styles.inner}>
       {children ? (
         children
       ) : (
@@ -123,15 +125,20 @@ export const ScreenHeader: React.FC<ScreenHeaderProps> = ({
           </View>
         </>
       )}
+      </View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  header: {
+  // Bordo e sfondo a tutta larghezza, contenuto allineato alla colonna della pagina
+  inner: {
+    ...contentColumn,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  header: {
     paddingHorizontal: spacing.headerPaddingHorizontal,
     paddingTop: spacing.headerPaddingTop,
     paddingBottom: spacing.headerPaddingBottom,

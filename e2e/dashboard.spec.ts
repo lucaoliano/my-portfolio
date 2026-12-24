@@ -66,7 +66,7 @@ test.describe('Dashboard Interactions and Views E2E Tests', () => {
       });
     }, uid);
     await page.goto('/');
-    await expect(page.getByText(/Bilancio totale|Panoramica/i).first()).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText(/Bilancio totale/i).first()).toBeVisible({ timeout: 15000 });
   });
 
   test('Navigazione intervalli unificati: 1G, 1S, 1M, YTD, 1A, MAX', async ({ page }) => {
@@ -142,30 +142,22 @@ test.describe('Dashboard Interactions and Views E2E Tests', () => {
     }
   });
 
-  test('Apertura menu laterale hamburger e cambio tema', async ({ page }) => {
-    // 1. Apri il menu hamburger
-    const menuBtn = page.getByRole('button', { name: 'Apri il menu' });
-    await expect(menuBtn).toBeVisible();
-    await menuBtn.click();
-
-    // 2. Verifica presenza delle voci del menu
-    await expect(page.getByText('Menu')).toBeVisible();
+  test('Voci di Altro e Analisi e cambio tema', async ({ page }) => {
+    // 1. Le voci dell'ex menu laterale sono nelle quattro destinazioni
+    await page.getByRole('tab', { name: 'Altro' }).click();
+    await expect(page).toHaveURL('/altro');
+    await expect(page.getByRole('heading', { name: 'Altro' })).toBeVisible();
     await expect(page.getByRole('button', { name: /Profilo/i })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Simulatore PAC/i })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Gestisci portafogli/i }).last()).toBeVisible();
+    await expect(page.getByRole('button', { name: /Gestisci portafogli/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /Gestisci gruppi/i })).toBeVisible();
 
-    // 3. Toggle tema dal menu
-    const themeToggle = page.getByRole('button', { name: /Tema scuro|Tema chiaro/i });
-    if (await themeToggle.isVisible()) {
-      await themeToggle.click();
-      await page.waitForTimeout(500);
-    }
+    // 2. Cambio tema
+    const themeToggle = page.getByRole('button', { name: /Passa al tema/i });
+    await expect(themeToggle).toHaveAccessibleName('Passa al tema chiaro');
+    await themeToggle.click();
+    await expect(themeToggle).toHaveAccessibleName('Passa al tema scuro');
 
-    // 4. Chiudi il menu
-    const closeMenuBtn = page.getByRole('button', { name: 'Chiudi il menu' });
-    if (await closeMenuBtn.isVisible()) {
-      await closeMenuBtn.click();
-    }
+    await page.getByRole('tab', { name: 'Analisi' }).click();
+    await expect(page.getByRole('button', { name: /Simulatore PAC/i })).toBeVisible();
   });
 });

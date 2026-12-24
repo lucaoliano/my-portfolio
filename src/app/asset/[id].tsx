@@ -20,6 +20,7 @@ import { AssetPriceChart } from '../../components/AssetPriceChart';
 import { priceKey } from '../../utils/historyBackfill';
 import { calculatePosition } from '../../utils/portfolioAggregator';
 import { usePortfolioOverview } from '../../hooks/usePortfolioOverview';
+import { transactionsOfSyncedDeposit } from '../../utils/scalableDeposit';
 import { calculateTransactionsXIRR } from '../../utils/xirr';
 import { getQuotes, YahooQuote } from '../../services/yahooFinance';
 import { fetchScalableSecurityNews } from '../../services/scalableMcp';
@@ -27,6 +28,19 @@ import { useScalablePriceAlerts } from '../../hooks/useScalablePriceAlerts';
 import { useScalableExtras } from '../../hooks/useScalableExtras';
 import { calculateAlertStatus, getAlertsForSymbol } from '../../utils/priceAlerts';
 import { ASSET_CLASSES, AssetCategoryInfo, resolveAssetCategory } from '../../constants/assetClasses';
+import { contentColumn } from '../../theme/layout';
+
+/** Gruppi in cui il titolo è ancora in portafoglio. */
+const openGroupsOf = (txs: Transaction[]): string[] => {
+  const qtyByGroup: Record<string, number> = {};
+  txs.forEach(t => {
+    const sign = (t.type || 'BUY') === 'BUY' ? 1 : -1;
+    (t.groups || (t.group ? [t.group] : ['Generale'])).forEach(g => {
+      qtyByGroup[g] = (qtyByGroup[g] || 0) + sign * (t.quantity || 0);
+    });
+  });
+  return Object.entries(qtyByGroup).filter(([, q]) => q > 0).map(([g]) => g);
+};
 
 export const AssetDetailsScreen = () => {
   const { colors } = useAppTheme();
@@ -171,8 +185,6 @@ export const AssetDetailsScreen = () => {
     }
   };
 
-  const [activeGroups, setActiveGroups] = useState<string[]>([]);
-
   useEffect(() => {
     const userId = auth.currentUser?.uid;
     if (!userId || !effectiveSymbol) {
@@ -186,7 +198,6 @@ export const AssetDetailsScreen = () => {
     );
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const txs: Transaction[] = [];
-      const qtyByGroup: Record<string, number> = {};
 
       snapshot.forEach(docSnap => {
         const data = docSnap.data();
@@ -197,28 +208,11 @@ export const AssetDetailsScreen = () => {
 
         const txGroups = data.groups || (data.group ? [data.group] : ['Generale']);
         
-        const type = data.type || 'BUY';
-        const qty = data.quantity || 0;
-        
-        txGroups.forEach((g: string) => {
-          if (!qtyByGroup[g]) qtyByGroup[g] = 0;
-          if (type === 'BUY') {
-            qtyByGroup[g] += qty;
-          } else {
-            qtyByGroup[g] -= qty;
-          }
-        });
-
         if (!groupName || txGroups.includes(groupName)) {
           txs.push({ id: docSnap.id, ...data } as Transaction);
         }
       });
       
-      const active = Object.entries(qtyByGroup)
-        .filter(([_g, q]) => q > 0)
-        .map(([g]) => g);
-      setActiveGroups(active);
-
       txs.sort((a, b) => {
         if (a.date > b.date) return -1;
         if (a.date < b.date) return 1;
@@ -231,9 +225,20 @@ export const AssetDetailsScreen = () => {
     return () => unsubscribe();
   }, [effectiveSymbol, groupName, params.portfolioId]);
 
+  const { aggregation, portfolios, isScalableConnected, scalableConfig, scalableConfigLoading } =
+    usePortfolioOverview(auth.currentUser?.uid, params.portfolioId);
+  const syncedPortfolioId = scalableConfig?.syncedPortfolioId;
+  // Posizione e rendimenti: solo il deposito sincronizzato. L'elenco sotto mostra tutto, per poterlo modificare
+  const countedTransactions = React.useMemo(
+    () => (scalableConfigLoading ? [] : transactionsOfSyncedDeposit(transactions, syncedPortfolioId)),
+    [transactions, syncedPortfolioId, scalableConfigLoading]
+  );
+  const pending = loading || scalableConfigLoading;
+  const activeGroups = React.useMemo(() => openGroupsOf(countedTransactions), [countedTransactions]);
+
   const { totalQuantity, totalInvested, averagePrice } = React.useMemo(() => {
-    return calculatePosition(transactions);
-  }, [transactions]);
+    return calculatePosition(countedTransactions);
+  }, [countedTransactions]);
 
   const displayCurrency = scalableAssetData?.currency ||
     (transactions.some(t => t.source === 'scalable_mcp' || t.currency === 'EUR') ? 'EUR' : undefined) ||
@@ -261,11 +266,10 @@ export const AssetDetailsScreen = () => {
   const profitOrLossPercent = totalInvested > 0 ? (profitOrLoss / totalInvested) * 100 : 0;
 
   const assetXirr = React.useMemo(() => {
-    return calculateTransactionsXIRR(transactions, currentValue);
-  }, [transactions, currentValue]);
+    return calculateTransactionsXIRR(countedTransactions, currentValue);
+  }, [countedTransactions, currentValue]);
 
   // Titoli in valuta estera: guadagno in euro e quanto ne dipende dal cambio (serve il cambio degli acquisti)
-  const { aggregation, portfolios, isScalableConnected } = usePortfolioOverview(auth.currentUser?.uid, params.portfolioId);
   const overviewAsset = aggregation.globalAssets.find(a => a.symbol === effectiveSymbol);
   const isForeignAsset = !!overviewAsset && overviewAsset.currency !== 'EUR';
 
@@ -306,7 +310,8 @@ export const AssetDetailsScreen = () => {
     return id === 'default' ? 'Principale' : id;
   };
 
-  const chartKey = transactions.length > 0 ? priceKey(transactions[0]) : effectiveSymbol;
+  const chartSource = countedTransactions[0] ?? transactions[0];
+  const chartKey = chartSource ? priceKey(chartSource) : effectiveSymbol;
 
   const isPositive = profitOrLoss >= 0;
   const changeSign = isPositive ? '+' : '';
@@ -316,7 +321,7 @@ export const AssetDetailsScreen = () => {
 
   const handleCopy = async () => {
     await Clipboard.setStringAsync(effectiveSymbol);
-    showAlert('Copiato', 'Ticker copiato negli appunti!');
+    showAlert('Copiato', assetIsin === effectiveSymbol ? 'ISIN copiato negli appunti!' : 'Ticker copiato negli appunti!');
   };
 
   // Riepilogo, grafico e avvisi scorrono insieme alle transazioni: il grafico non ruba spazio all'elenco
@@ -402,7 +407,7 @@ export const AssetDetailsScreen = () => {
           currentPrice={hasRealPrice ? numericCurrentPrice : null}
           currencySymbol={currencySymbol}
           averagePrice={totalQuantity > 0 && averagePrice > 0 ? averagePrice : null}
-          purchaseDates={transactions.filter(t => (t.type || 'BUY') === 'BUY').map(t => t.date.slice(0, 10))}
+          purchaseDates={countedTransactions.filter(t => (t.type || 'BUY') === 'BUY').map(t => t.date.slice(0, 10))}
           dailyChangePercent={hasRealPrice ? numericDailyChangePercent : null}
         />
       )}
@@ -499,7 +504,13 @@ export const AssetDetailsScreen = () => {
               <Text style={styles.alertTitle}>Notizie da Scalable</Text>
             </View>
             {!news && (
-              <TouchableOpacity onPress={loadSecurityNews} disabled={loadingNews} accessibilityRole="button">
+              <TouchableOpacity
+                onPress={loadSecurityNews}
+                disabled={loadingNews}
+                style={styles.newsButton}
+                accessibilityRole="button"
+                accessibilityLabel={newsRequested ? 'Riprova a caricare le notizie' : 'Carica le notizie'}
+              >
                 {loadingNews
                   ? <ActivityIndicator size="small" color={colors.textSecondary} />
                   : <Text style={{ color: colors.scalable, fontSize: 13, fontWeight: '600' }}>{newsRequested ? 'Riprova' : 'Carica'}</Text>}
@@ -539,7 +550,12 @@ export const AssetDetailsScreen = () => {
             <Text style={styles.headerTitle} numberOfLines={1}>{displayName}</Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4, flexWrap: 'wrap', gap: 6 }}>
               <Text style={styles.headerSubtitle}>{effectiveSymbol}</Text>
-              <TouchableOpacity onPress={handleCopy} style={{ padding: 2 }}>
+              <TouchableOpacity
+                onPress={handleCopy}
+                style={styles.copyButton}
+                accessibilityRole="button"
+                accessibilityLabel={assetIsin === effectiveSymbol ? 'Copia ISIN' : 'Copia ticker'}
+              >
                 <Copy size={14} color={colors.textSecondary} />
               </TouchableOpacity>
               {activePortfolio && (
@@ -576,9 +592,9 @@ export const AssetDetailsScreen = () => {
       />
 
       
-      {loading ? (
+      {pending ? (
         <>
-          {summary}
+          <View style={contentColumn}>{summary}</View>
           <View style={styles.centerContainer}>
             <ActivityIndicator size="large" color={colors.positive} />
           </View>
@@ -592,6 +608,7 @@ export const AssetDetailsScreen = () => {
           contentContainerStyle={styles.listContent}
           renderItem={({ item }) => {
             const isSell = item.type === 'SELL';
+            const otherDeposit = transactionsOfSyncedDeposit([item], syncedPortfolioId).length === 0;
             const txInvested = item.quantity * item.purchasePrice;
             const txCurrent = item.quantity * numericCurrentPrice;
             const txPL = txCurrent - txInvested;
@@ -632,6 +649,7 @@ export const AssetDetailsScreen = () => {
                   <Text style={styles.transactionQuantity}>
                     {isSell ? 'Vendita: ' : ''}{formatQuantity(item.quantity)} {Number(item.quantity) === 1 ? 'quota' : 'quote'} a {currencySymbol}{formatNumber(item.purchasePrice)}
                   </Text>
+                  {otherDeposit && <Text style={styles.otherDeposit}>Altro deposito Scalable: non conteggiato</Text>}
                   {((item.fee ?? 0) > 0 || (item.taxes ?? 0) > 0) && (
                     <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 2 }}>
                       {[
@@ -643,7 +661,7 @@ export const AssetDetailsScreen = () => {
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                   <View style={{ flexDirection: 'column', alignItems: 'flex-end' }}>
-                    {isSell ? (
+                    {isSell || otherDeposit ? (
                       <Text style={[styles.transactionPrice, { color: colors.textSecondary }]}>{currencySymbol}{formatNumber(txInvested)}</Text>
                     ) : (
                       <>
@@ -701,8 +719,8 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     backgroundColor: colors.background,
   },
   addButton: {
-    padding: 8,
-    marginRight: -8,
+    padding: 10,
+    marginRight: -10,
   },
   headerTitleContainer: {
     alignItems: 'center',
@@ -834,6 +852,7 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     marginBottom: spacing.lg,
   },
   listContent: {
+    ...contentColumn,
     paddingHorizontal: spacing.screenPaddingHorizontal,
     paddingBottom: spacing.lg,
   },
@@ -853,6 +872,27 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
     marginBottom: 4,
+  },
+  // Area di tocco da 44 px senza alzare l'intestazione
+  copyButton: {
+    width: 44,
+    height: 44,
+    marginVertical: -13,
+    marginHorizontal: -8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  newsButton: {
+    minWidth: 64,
+    minHeight: 44,
+    marginVertical: -8,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+  otherDeposit: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    marginTop: 2,
   },
   transactionQuantity: {
     color: colors.textSecondary,

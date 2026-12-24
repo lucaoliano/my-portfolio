@@ -5,6 +5,7 @@ import { spacing } from '../theme/spacing';
 import { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Platform, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useBottomBarOffset } from '../hooks/useBottomBarOffset';
 import { Workbox } from 'workbox-window';
 import { useAppTheme } from '../theme/ThemeContext';
 
@@ -15,6 +16,7 @@ export const UpdatePrompt = () => {
   const { colors } = useAppTheme();
   const styles = getStyles(colors);
   const insets = useSafeAreaInsets();
+  const bottomBarOffset = useBottomBarOffset();
   const { width } = useWindowDimensions();
   const [showPrompt, setShowPrompt] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -71,7 +73,7 @@ export const UpdatePrompt = () => {
 
   return (
     <View
-      style={[styles.container, narrow && styles.containerNarrow, { bottom: insets.bottom + 16 }]}
+      style={[styles.container, narrow && styles.containerNarrow, { bottom: insets.bottom + 16 + bottomBarOffset }]}
       role="status"
       aria-live="polite"
     >

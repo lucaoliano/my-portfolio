@@ -487,12 +487,13 @@ export const AssetPriceChart: React.FC<AssetPriceChartProps> = ({
             <TouchableOpacity
               key={r.key}
               onPress={() => setRange(r.key)}
-              style={[styles.rangeButton, isSelected && { backgroundColor: colors.text }]}
+              style={styles.rangeButton}
               accessibilityRole="tab"
               aria-selected={isSelected}
-              hitSlop={{ top: 8, bottom: 8, left: 2, right: 2 }}
             >
-              <Text style={[styles.rangeText, isSelected && { color: colors.background }]}>{r.key}</Text>
+              <View style={[styles.rangePill, isSelected && { backgroundColor: colors.text }]}>
+                <Text style={[styles.rangeText, isSelected && { color: colors.background }]}>{r.key}</Text>
+              </View>
             </TouchableOpacity>
           );
         })}
@@ -522,15 +523,16 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
   modeSwitch: {
     flexDirection: 'row',
     backgroundColor: colors.card,
-    borderRadius: 14,
+    borderRadius: 22,
     padding: 2,
     borderWidth: 1,
     borderColor: colors.border,
   },
   modeButton: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 11,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    borderRadius: 20,
   },
   modeButtonActive: {
     backgroundColor: colors.text,
@@ -549,9 +551,12 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     marginBottom: 8,
   },
   venueChip: {
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 10,
+    minHeight: 44,
+    minWidth: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    borderRadius: 22,
     borderWidth: 1,
     borderColor: colors.border,
   },
@@ -576,6 +581,12 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
     marginTop: 12,
   },
   rangeButton: {
+    minHeight: 44,
+    minWidth: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rangePill: {
     minHeight: 28,
     minWidth: 44,
     alignItems: 'center',
