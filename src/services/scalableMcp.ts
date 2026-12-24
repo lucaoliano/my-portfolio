@@ -11,6 +11,7 @@ import {
   ScalableWatchlistItem,
   ScalableSecurityNews,
   ScalablePortfolioChartSeries,
+  ScalablePerformanceMatrix,
 } from '../types';
 
 export const DEFAULT_SCALABLE_MCP_URL = 'https://mcp.scalable.capital/mcp';
@@ -346,6 +347,16 @@ export async function fetchScalableSecurityNews(
   );
   const res = await fn({ isin, locale });
   return res.data.news || null;
+}
+
+/** null = Scalable non ha i rendimenti di questo titolo; un errore viene rilanciato */
+export async function fetchScalablePerformanceMatrix(isin: string): Promise<ScalablePerformanceMatrix | null> {
+  const fn = httpsCallable<{ isin: string }, { matrix: ScalablePerformanceMatrix | null }>(
+    functions,
+    'getScalablePerformanceMatrix'
+  );
+  const res = await fn({ isin });
+  return res.data.matrix;
 }
 
 export async function fetchScalablePortfolioChart(): Promise<ScalablePortfolioChartSeries[]> {

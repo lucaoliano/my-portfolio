@@ -23,6 +23,7 @@ import {
   getScalableTaxReport,
   getScalableWatchlist,
   getScalableSecurityNews,
+  getScalablePerformanceMatrix,
   startScalableDeviceAuth,
   pollScalableDeviceAuth,
   cancelScalableDeviceAuth,
@@ -50,6 +51,7 @@ export {
   getScalableTaxReport,
   getScalableWatchlist,
   getScalableSecurityNews,
+  getScalablePerformanceMatrix,
   startScalableDeviceAuth,
   pollScalableDeviceAuth,
   cancelScalableDeviceAuth,
@@ -79,6 +81,8 @@ type MarketQuote = {
   regularMarketChange?: number;
   hasDailyChange?: boolean;
   currency?: string;
+  ytdChangePercent?: number | null;
+  isOutdated?: boolean;
   /** "scalable" = prezzo sincronizzato da Scalable */
   source?: "scalable" | "yahoo";
   /** Ora di mercato dell'ultimo prezzo (ISO) */
@@ -180,6 +184,8 @@ export const getQuotes = onCall(async (request: CallableRequest<{ symbols?: stri
       regularMarketChangePercent?: number;
       regularMarketChange?: number;
       hasDailyChange?: boolean;
+      ytdChangePercent?: number | null;
+      isOutdated?: boolean;
       marketTime?: string;
       currency?: string;
       updatedAt?: string;
@@ -209,6 +215,8 @@ export const getQuotes = onCall(async (request: CallableRequest<{ symbols?: stri
           hasDailyChange: sq.hasDailyChange === true || typeof sq.regularMarketChangePercent === "number",
           currency: sq.currency || "EUR",
           source: "scalable",
+          ytdChangePercent: sq.ytdChangePercent ?? null,
+          isOutdated: sq.isOutdated === true,
           ...(sq.marketTime ? { marketTime: sq.marketTime } : {}),
         });
       } else {
@@ -243,6 +251,8 @@ export const getQuotes = onCall(async (request: CallableRequest<{ symbols?: stri
             hasDailyChange: hasNativeDaily,
             currency: sq.currency,
             source: "scalable",
+            ytdChangePercent: sq.ytdChangePercent ?? null,
+            isOutdated: sq.isOutdated === true,
             marketTime: sq.marketTime,
           });
           const cacheEntry = {
@@ -251,6 +261,8 @@ export const getQuotes = onCall(async (request: CallableRequest<{ symbols?: stri
             longName: sq.longName,
             regularMarketPrice: sq.regularMarketPrice,
             hasDailyChange: hasNativeDaily,
+            ytdChangePercent: sq.ytdChangePercent ?? null,
+            isOutdated: sq.isOutdated === true,
             ...(hasNativeDaily ? { regularMarketChangePercent: sq.regularMarketChangePercent } : {}),
             ...(sq.regularMarketChange !== undefined ? { regularMarketChange: sq.regularMarketChange } : {}),
             ...(sq.marketTime ? { marketTime: sq.marketTime } : {}),

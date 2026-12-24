@@ -48,6 +48,24 @@ import {
   ScalableGraphQLResponseData,
   VALIDATE_2FA_ON_LOGIN_MUTATION,
 } from "./scalableQueries.js";
+import {
+  BATCH_QUOTES_QUERY,
+  BatchQuoteInstrument,
+  MAX_BATCH_QUOTE_ISINS,
+  PERFORMANCE_MATRIX_QUERY,
+  RETIREMENT_OVERVIEW_QUERY,
+  RETIREMENT_PRODUCTS_QUERY,
+  RetirementAccountSummary,
+  WEALTH_OVERVIEW_QUERY,
+  WEALTH_PORTFOLIOS_QUERY,
+  WealthPortfolioSummary,
+  parsePerformanceMatrix,
+  parseRetirementOverview,
+  parseRetirementProducts,
+  parseWealthOverview,
+  parseWealthPortfolios,
+  yearToDatePercent,
+} from "./scalableInsights.js";
 
 const DEFAULT_SCALABLE_MCP_URL = "https://mcp.scalable.capital/mcp";
 const ALLOWED_MCP_HOSTS = new Set(["mcp.scalable.capital"]);
@@ -1535,6 +1553,8 @@ export interface ScalableWatchlistItemPayload {
   type: string;
   currentPrice?: number;
   dailyChangePercent?: number;
+  ytdChangePercent?: number;
+  isOutdated?: boolean;
   currency?: string;
 }
 
@@ -1550,16 +1570,19 @@ function parseWatchlistFromBrokerData(
 ): ScalableWatchlistItemPayload[] {
   const items = data?.account?.brokerPortfolio?.watchlist?.items || [];
   return items
-    .filter((item): item is { isin: string; name?: string; type?: string; quoteTick?: { midPrice?: number; currency?: string; performancesByTimeframe?: QuotePerformanceEntry[] } } => Boolean(item.isin))
+    .filter((item): item is { isin: string; name?: string; type?: string; quoteTick?: { midPrice?: number; currency?: string; isOutdated?: boolean; performancesByTimeframe?: QuotePerformanceEntry[] } } => Boolean(item.isin))
     .map((item) => {
       const midPrice = Number(item.quoteTick?.midPrice || 0);
       const { dailyChangePercent } = extractOneDayChange(item.quoteTick?.performancesByTimeframe, midPrice);
+      const ytdChangePercent = yearToDatePercent(item.quoteTick?.performancesByTimeframe);
       return {
         isin: item.isin.toUpperCase(),
         name: item.name || item.isin,
         type: item.type || "ETF",
         ...(midPrice > 0 ? { currentPrice: Math.round(midPrice * 10000) / 10000 } : {}),
         ...(dailyChangePercent !== undefined ? { dailyChangePercent } : {}),
+        ...(ytdChangePercent !== undefined ? { ytdChangePercent } : {}),
+        ...(item.quoteTick?.isOutdated === true ? { isOutdated: true } : {}),
         currency: (item.quoteTick?.currency || "EUR").toUpperCase(),
       };
     });
@@ -1610,7 +1633,9 @@ export type ScalableSyncSection =
   | "overnight"
   | "fixedTerm"
   | "watchlist"
-  | "portfolioGroups";
+  | "portfolioGroups"
+  | "wealth"
+  | "retirement";
 
 /**
  * Fetches holdings, limits, transactions (paginated + crypto + cash + details),
@@ -1655,6 +1680,8 @@ export async function fetchScalablePortfolioViaGraphQL(
   };
   fixedTermBalance?: number;
   fixedTermAccounts?: FixedTermAccountSummary[];
+  wealthPortfolios: WealthPortfolioSummary[];
+  retirementAccounts: RetirementAccountSummary[];
   holdings: Array<{
     isin: string;
     name: string;
@@ -1664,6 +1691,8 @@ export async function fetchScalablePortfolioViaGraphQL(
     valuation: number;
     dailyChangePercent?: number;
     dailyChange?: number;
+    ytdChangePercent?: number;
+    isOutdated?: boolean;
     marketTime?: string;
     currency: string;
     category: string;
@@ -1756,7 +1785,7 @@ export async function fetchScalablePortfolioViaGraphQL(
   {
     const res = await executeScalableGraphQL(
       BROKER_HOLDINGS_QUERY,
-      { accountId, portfolioId, includeYearToDate: false, quoteSource },
+      { accountId, portfolioId, includeYearToDate: true, quoteSource },
       "BrokerHoldings",
       keyPair,
       currentToken,
@@ -2078,6 +2107,8 @@ export async function fetchScalablePortfolioViaGraphQL(
     valuation: number;
     dailyChangePercent?: number;
     dailyChange?: number;
+    ytdChangePercent?: number;
+    isOutdated?: boolean;
     marketTime?: string;
     currency: string;
     category: string;
@@ -2135,6 +2166,8 @@ export async function fetchScalablePortfolioViaGraphQL(
         valuation: Math.round(finalValuation * 100) / 100,
         dailyChangePercent,
         dailyChange,
+        ytdChangePercent: yearToDatePercent(item.quoteTick?.performancesByTimeframe),
+        isOutdated: item.quoteTick?.isOutdated,
         marketTime,
         currency: curr,
         category: cat,
@@ -2452,7 +2485,7 @@ export async function fetchScalablePortfolioViaGraphQL(
     const [wlRes, pgRes, pcRes] = await Promise.all([
       executeScalableGraphQL(
         BROKER_WATCHLIST_QUERY,
-        { accountId, portfolioId, includeYearToDate: false, quoteSource },
+        { accountId, portfolioId, includeYearToDate: true, quoteSource },
         "BrokerWatchlist",
         keyPair,
         currentToken,
@@ -2520,6 +2553,31 @@ export async function fetchScalablePortfolioViaGraphQL(
     failedSections.add("portfolioGroups");
   }
 
+  // 6c. Portafogli Wealth e conti previdenza: chi non li ha riceve elenchi vuoti
+  const session: ScalableSessionContext = {
+    keyPair,
+    accountId,
+    portfolioId,
+    accessToken: currentToken,
+    refreshToken: currentRefresh,
+    idToken: currentIdToken,
+    sessionId: currentSessionId,
+  };
+  let wealthPortfolios: WealthPortfolioSummary[] = [];
+  let retirementAccounts: RetirementAccountSummary[] = [];
+  try {
+    wealthPortfolios = await fetchWealthPortfolios(session, userId, db);
+  } catch (err) {
+    console.warn("Scalable Wealth query warning:", err);
+    failedSections.add("wealth");
+  }
+  try {
+    retirementAccounts = await fetchRetirementAccounts(session, userId, db);
+  } catch (err) {
+    console.warn("Scalable Retirement query warning:", err);
+    failedSections.add("retirement");
+  }
+
   // 7. Calculate Tax Report (con movimenti incompleti le minusvalenze sarebbero sbagliate)
   const taxReport = failedSections.has("transactions") ? null : calculateTaxReportFromTransactions(transactions);
   const cryptoIsins = Array.from(
@@ -2546,14 +2604,16 @@ export async function fetchScalablePortfolioViaGraphQL(
     overnight,
     fixedTermBalance,
     fixedTermAccounts,
+    wealthPortfolios,
+    retirementAccounts,
     holdings,
     accountId,
     portfolioId,
     availablePortfolioIds,
-    accessToken: currentToken,
-    refreshToken: currentRefresh,
-    idToken: currentIdToken,
-    sessionId: currentSessionId,
+    accessToken: session.accessToken,
+    refreshToken: session.refreshToken,
+    idToken: session.idToken,
+    sessionId: session.sessionId,
   };
 }
 
@@ -2566,6 +2626,10 @@ export interface ScalableSecurityQuote {
   regularMarketPrice: number;
   regularMarketChangePercent?: number;
   regularMarketChange?: number;
+  /** Rendimento da inizio anno, in percentuale */
+  ytdChangePercent?: number;
+  /** true = Scalable segnala che il prezzo non è aggiornato */
+  isOutdated?: boolean;
   currency: string;
   marketTime?: string;
 }
@@ -2616,6 +2680,78 @@ export async function resolveScalableSessionContext(
   return { keyPair, ...resolved };
 }
 
+/** Esegue una query e riporta nella sessione i token eventualmente rinnovati. */
+async function runInSession(
+  session: ScalableSessionContext,
+  query: string,
+  variables: Record<string, unknown>,
+  operationName: string,
+  userId?: string,
+  db?: Firestore,
+): Promise<ScalableGraphQLResponseData | undefined> {
+  const res = await executeScalableGraphQL(
+    query,
+    variables,
+    operationName,
+    session.keyPair,
+    session.accessToken,
+    session.refreshToken,
+    userId,
+    db,
+    session.idToken,
+    session.sessionId,
+  );
+  session.accessToken = res.currentAccessToken;
+  if (res.currentRefreshToken) session.refreshToken = res.currentRefreshToken;
+  if (res.currentIdToken) session.idToken = res.currentIdToken;
+  if (res.currentSessionId) session.sessionId = res.currentSessionId;
+  return res.data;
+}
+
+async function fetchWealthPortfolios(
+  session: ScalableSessionContext,
+  userId?: string,
+  db?: Firestore,
+): Promise<WealthPortfolioSummary[]> {
+  const data = await runInSession(
+    session, WEALTH_PORTFOLIOS_QUERY, { accountId: session.accountId }, "WealthPortfolios", userId, db,
+  );
+  const result: WealthPortfolioSummary[] = [];
+  for (const portfolio of parseWealthPortfolios(data?.account)) {
+    const overview = await runInSession(
+      session, WEALTH_OVERVIEW_QUERY, { portfolioId: portfolio.id }, "WealthOverview", userId, db,
+    );
+    result.push(parseWealthOverview(overview, portfolio));
+  }
+  return result;
+}
+
+async function fetchRetirementAccounts(
+  session: ScalableSessionContext,
+  userId?: string,
+  db?: Firestore,
+): Promise<RetirementAccountSummary[]> {
+  const data = await runInSession(
+    session, RETIREMENT_PRODUCTS_QUERY, { personId: session.accountId }, "RetirementProducts", userId, db,
+  );
+  const result: RetirementAccountSummary[] = [];
+  for (const account of parseRetirementProducts(data)) {
+    if (account.opening) {
+      result.push(account);
+      continue;
+    }
+    const overview = await runInSession(
+      session, RETIREMENT_OVERVIEW_QUERY, { productId: account.id }, "RetirementOverview", userId, db,
+    );
+    result.push(parseRetirementOverview(overview, account));
+  }
+  return result;
+}
+
+// Se Scalable rifiuta la richiesta in blocco, per un po' si torna subito a quella per singolo titolo
+const BATCH_QUOTES_RETRY_MS = 10 * 60 * 1000;
+let batchQuotesDisabledUntil = 0;
+
 /**
  * Recupera le quotazioni live da Scalable Capital (con performance giornaliera nativa)
  * per qualsiasi ISIN trattato sul broker.
@@ -2632,7 +2768,7 @@ export async function fetchScalableSecurityQuotes(
         .map((s) => s.trim().toUpperCase())
         .filter((s) => SCALABLE_ISIN_PATTERN.test(s)),
     ),
-  ).slice(0, 50);
+  ).slice(0, MAX_BATCH_QUOTE_ISINS);
 
   if (uniqueIsins.length === 0) return {};
 
@@ -2643,32 +2779,48 @@ export async function fetchScalableSecurityQuotes(
     const wantedSet = new Set(uniqueIsins);
     const out: Record<string, ScalableSecurityQuote> = {};
 
+    const addQuote = async (
+      isin: string,
+      name: string | undefined,
+      price: number,
+      tick: BatchQuoteInstrument["quoteTick"],
+      fallbackCurrency?: string,
+    ) => {
+      let { dailyChangePercent, dailyChange } = extractOneDayChange(tick?.performancesByTimeframe, price);
+      if (dailyChangePercent === undefined) {
+        const chartDaily = await fetchScalableOneDayFromChart(session, isin, price, userId, db);
+        if (chartDaily) ({ dailyChangePercent, dailyChange } = chartDaily);
+      }
+      out[isin] = {
+        isin,
+        shortName: name || isin,
+        longName: name || isin,
+        regularMarketPrice: Math.round(price * 10000) / 10000,
+        regularMarketChangePercent: dailyChangePercent,
+        regularMarketChange: dailyChange,
+        ytdChangePercent: yearToDatePercent(tick?.performancesByTimeframe),
+        isOutdated: tick?.isOutdated === true,
+        currency: (tick?.currency || fallbackCurrency || "EUR").toUpperCase(),
+        marketTime: tick?.timestampUtc?.time,
+      };
+    };
+
     // 1. Una sola chiamata BrokerHoldings copre tutti i titoli in portafoglio senza race di token
     try {
-      const holdingsRes = await executeScalableGraphQL(
+      const data = await runInSession(
+        session,
         BROKER_HOLDINGS_QUERY,
         {
           accountId: session.accountId,
           portfolioId: session.portfolioId,
-          includeYearToDate: false,
+          includeYearToDate: true,
           quoteSource,
         },
         "BrokerHoldings",
-        session.keyPair,
-        session.accessToken,
-        session.refreshToken,
         userId,
         db,
-        session.idToken,
-        session.sessionId,
       );
-      session.accessToken = holdingsRes.currentAccessToken;
-      if (holdingsRes.currentRefreshToken) session.refreshToken = holdingsRes.currentRefreshToken;
-      if (holdingsRes.currentIdToken) session.idToken = holdingsRes.currentIdToken;
-      if (holdingsRes.currentSessionId) session.sessionId = holdingsRes.currentSessionId;
-
-      const items = holdingsRes.data?.account?.brokerPortfolio?.inventory?.items || [];
-      for (const item of items) {
+      for (const item of data?.account?.brokerPortfolio?.inventory?.items || []) {
         const isin = (item.isin || "").trim().toUpperCase();
         if (!isin || !wantedSet.has(isin)) continue;
         const qty = Number(item.inventory?.position?.filled || 0);
@@ -2677,93 +2829,53 @@ export async function fetchScalableSecurityQuotes(
         const priceFromVal = qty > 0 && val > 0 ? val / qty : 0;
         const currentPrice = mid > 0 ? mid : priceFromVal;
         if (currentPrice <= 0) continue;
-
-        let { dailyChangePercent, dailyChange } = extractOneDayChange(
-          item.quoteTick?.performancesByTimeframe,
-          currentPrice,
-        );
-        if (dailyChangePercent === undefined) {
-          const chartDaily = await fetchScalableOneDayFromChart(session, isin, currentPrice, userId, db);
-          if (chartDaily) {
-            dailyChangePercent = chartDaily.dailyChangePercent;
-            dailyChange = chartDaily.dailyChange;
-          }
-        }
-        const secName = item.name || isin;
-        out[isin] = {
-          isin,
-          shortName: secName,
-          longName: secName,
-          regularMarketPrice: Math.round(currentPrice * 10000) / 10000,
-          regularMarketChangePercent: dailyChangePercent,
-          regularMarketChange: dailyChange,
-          currency: (item.quoteTick?.currency || item.portfolioIsinPerformance?.currency || "EUR").toUpperCase(),
-          marketTime: item.quoteTick?.timestampUtc?.time,
-        };
+        await addQuote(isin, item.name, currentPrice, item.quoteTick, item.portfolioIsinPerformance?.currency);
       }
     } catch (holdingsErr) {
-      console.warn("[Scalable BrokerHoldings quotes] Falling back to BrokerQuote:", holdingsErr);
+      console.warn("[Scalable BrokerHoldings quotes] Falling back to Quotes:", holdingsErr);
     }
 
-    // 2. Per gli ISIN non coperti da BrokerHoldings (es. crypto ETP, watchlist, venduti) usa BrokerQuote
-    const remainingIsins = uniqueIsins.filter((isin) => !out[isin]);
-    const queryOne = async (isin: string) => {
-      const res = await executeScalableGraphQL(
-        BROKER_QUOTE_QUERY,
-        {
-          accountId: session.accountId,
-          portfolioId: session.portfolioId,
-          isin,
-          includeYearToDate: false,
-          quoteSource,
-        },
-        "BrokerQuote",
-        session.keyPair,
-        session.accessToken,
-        session.refreshToken,
-        userId,
-        db,
-        session.idToken,
-        session.sessionId,
-      );
-      session.accessToken = res.currentAccessToken;
-      if (res.currentRefreshToken) session.refreshToken = res.currentRefreshToken;
-      if (res.currentIdToken) session.idToken = res.currentIdToken;
-      if (res.currentSessionId) session.sessionId = res.currentSessionId;
-
-      const sec = res.data?.account?.brokerPortfolio?.security;
-      const tick = sec?.quoteTick;
-      const midPrice = Number(tick?.midPrice || 0);
-      if (sec && midPrice > 0) {
-        const resolvedIsin = (sec.isin || isin).toUpperCase();
-        const secName = sec.name || resolvedIsin;
-        let { dailyChangePercent, dailyChange } = extractOneDayChange(
-          tick?.performancesByTimeframe,
-          midPrice,
-        );
-        if (dailyChangePercent === undefined) {
-          const chartDaily = await fetchScalableOneDayFromChart(session, resolvedIsin, midPrice, userId, db);
-          if (chartDaily) {
-            dailyChangePercent = chartDaily.dailyChangePercent;
-            dailyChange = chartDaily.dailyChange;
-          }
-        }
-        out[resolvedIsin] = {
-          isin: resolvedIsin,
-          shortName: secName,
-          longName: secName,
-          regularMarketPrice: Math.round(midPrice * 10000) / 10000,
-          regularMarketChangePercent: dailyChangePercent,
-          regularMarketChange: dailyChange,
-          currency: (tick?.currency || "EUR").toUpperCase(),
-          marketTime: tick?.timestampUtc?.time,
-        };
-      }
-    };
-
-    for (const isin of remainingIsins) {
+    // 2. Gli altri ISIN (es. crypto ETP, watchlist, venduti) in un'unica richiesta
+    const missing = () => uniqueIsins.filter((isin) => !out[isin]);
+    if (missing().length > 0 && Date.now() >= batchQuotesDisabledUntil) {
       try {
-        await queryOne(isin);
+        const data = await runInSession(
+          session, BATCH_QUOTES_QUERY, { isins: missing(), quoteSource }, "Quotes", userId, db,
+        );
+        const items = data?.financialInstruments?.items;
+        if (!Array.isArray(items)) throw new Error("Scalable GraphQL: quotazioni assenti nella risposta.");
+        for (const item of items) {
+          const isin = (item.isin || "").trim().toUpperCase();
+          const price = Number(item.quoteTick?.midPrice || 0);
+          if (!wantedSet.has(isin) || out[isin] || !(price > 0)) continue;
+          await addQuote(isin, item.name, price, item.quoteTick);
+        }
+      } catch (batchErr) {
+        batchQuotesDisabledUntil = Date.now() + BATCH_QUOTES_RETRY_MS;
+        console.warn("[Scalable Quotes] Falling back to BrokerQuote:", batchErr);
+      }
+    }
+
+    // 3. Quelli ancora senza prezzo, uno per uno
+    for (const isin of missing()) {
+      try {
+        const data = await runInSession(
+          session,
+          BROKER_QUOTE_QUERY,
+          {
+            accountId: session.accountId,
+            portfolioId: session.portfolioId,
+            isin,
+            includeYearToDate: true,
+            quoteSource,
+          },
+          "BrokerQuote",
+          userId,
+          db,
+        );
+        const sec = data?.account?.brokerPortfolio?.security;
+        const price = Number(sec?.quoteTick?.midPrice || 0);
+        if (sec && price > 0) await addQuote((sec.isin || isin).toUpperCase(), sec.name, price, sec.quoteTick);
       } catch (qErr) {
         console.warn(`[Scalable BrokerQuote] ${isin} failed:`, qErr);
       }
@@ -3615,7 +3727,8 @@ function getDemoScalableTaxReport(): ScalableTaxReportPayload {
 /**
  * Callable Function to synchronize Scalable Capital transactions & positions into Firestore.
  */
-export const syncScalablePortfolio = onCall(async (request: CallableRequest<SyncPortfolioData>) => {
+// Stessa durata del lock di sincronizzazione
+export const syncScalablePortfolio = onCall({ timeoutSeconds: 90 }, async (request: CallableRequest<SyncPortfolioData>) => {
   const userId = assertAuthorizedRequest(request, "Devi essere autenticato per sincronizzare il portafoglio.");
   const targetGroup = request.data?.targetGroup || "Scalable";
 
@@ -3656,6 +3769,8 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     let fetchedPortfolioSeries: NonNullable<NonNullable<ScalableGraphQLResponseData["account"]>["brokerPortfolio"]>["timeseries"] = [];
     let fetchedCryptoIsins: string[] = [];
     let failedSections = new Set<ScalableSyncSection>();
+    let wealthPortfolios: WealthPortfolioSummary[] = [];
+    let retirementAccounts: RetirementAccountSummary[] = [];
 
     let cashBalance = 0;
     let resolvedPortfolioId: string | undefined;
@@ -3687,6 +3802,8 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     regularMarketChangePercent?: number;
     regularMarketChange?: number;
     hasDailyChange?: boolean;
+    ytdChangePercent: number | null;
+    isOutdated: boolean;
     marketTime?: string;
     currency: string;
     valuation: number;
@@ -3727,6 +3844,8 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
         fetchedPortfolioSeries = graphResult.portfolioSeries || [];
         fetchedCryptoIsins = graphResult.cryptoIsins || [];
         failedSections = new Set(graphResult.failedSections);
+        wealthPortfolios = graphResult.wealthPortfolios;
+        retirementAccounts = graphResult.retirementAccounts;
         cashBalance = graphResult.cashBalance;
         resolvedPortfolioId = graphResult.portfolioId;
         availablePortfolioIds = graphResult.availablePortfolioIds;
@@ -3781,6 +3900,9 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
                 hasDailyChange: h.dailyChangePercent !== undefined,
                 ...(h.dailyChangePercent !== undefined ? { regularMarketChangePercent: h.dailyChangePercent } : {}),
                 ...(h.dailyChange !== undefined ? { regularMarketChange: h.dailyChange } : {}),
+                // Sempre presenti: il documento si aggiorna per unione e un valore vecchio resterebbe
+                ytdChangePercent: h.ytdChangePercent ?? null,
+                isOutdated: h.isOutdated === true,
                 ...(h.marketTime ? { marketTime: h.marketTime } : {}),
                 currency: h.currency || "EUR",
                 valuation: h.valuation,
@@ -4220,6 +4342,8 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
             hasDailyChange: q.regularMarketChangePercent !== undefined,
             ...(q.regularMarketChangePercent !== undefined ? { regularMarketChangePercent: q.regularMarketChangePercent } : {}),
             ...(q.regularMarketChange !== undefined ? { regularMarketChange: q.regularMarketChange } : {}),
+            ytdChangePercent: q.ytdChangePercent ?? null,
+            isOutdated: q.isOutdated === true,
             ...(q.marketTime ? { marketTime: q.marketTime } : {}),
             currency: q.currency,
             valuation: 0,
@@ -4398,6 +4522,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     await batch.set(taxDocRef, fetchedTaxReport, { merge: true });
   }
 
+  const hasItems = (value: unknown) => Array.isArray(value) && value.length > 0;
   // Se una parte della liquidità non è arrivata si usa l'ultimo valore noto, mai zero
   const previousNumber = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
   const brokerCash = failedSections.has("limits") ? previousNumber(config.brokerCashBalance) : cashBalance;
@@ -4466,6 +4591,8 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     configUpdates.taxLossesTotal = fetchedTaxReport.totalActiveLosses;
   }
   if (isDpop) {
+    if (!failedSections.has("wealth")) configUpdates.wealthPortfolios = wealthPortfolios;
+    if (!failedSections.has("retirement")) configUpdates.retirementAccounts = retirementAccounts;
     // Lo scollegamento può arrivare a metà sincronizzazione: non va annullato riscrivendo "connected"
     const secretSnap = await scalableSecretsRef(db, userId).get();
     if (!secretSnap.data()?.apiToken) {
@@ -4486,7 +4613,10 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     priceAlertsCount: fetchedPriceAlerts.length,
     cashBalance: totalCashBalance,
     taxLossesTotal: fetchedTaxReport ? fetchedTaxReport.totalActiveLosses : 0,
-    incompleteSections: Array.from(failedSections),
+    // Wealth e previdenza non sono offerti a tutti: l'errore conta solo per chi ha già quei conti
+    incompleteSections: Array.from(failedSections).filter((section) =>
+      section === "wealth" ? hasItems(config.wealthPortfolios) :
+        section === "retirement" ? hasItems(config.retirementAccounts) : true),
     syncedAt: nowSyncIso,
   };
   } finally {
@@ -5460,7 +5590,7 @@ export const getScalableWatchlist = onCall(async (request: CallableRequest<Force
       {
         accountId: session.accountId,
         portfolioId: session.portfolioId,
-        includeYearToDate: false,
+        includeYearToDate: true,
         quoteSource: "CONSOLIDATED",
       },
       "BrokerWatchlist",
@@ -5535,6 +5665,32 @@ export const getScalableSecurityNews = onCall(
     }
   },
 );
+
+/**
+ * Rendimenti mensili, trimestrali e annuali di un titolo. `matrix: null` = Scalable non li ha.
+ */
+export const getScalablePerformanceMatrix = onCall(async (request: CallableRequest<{ isin?: string }>) => {
+  const userId = assertAuthorizedRequest(request, "Devi essere autenticato.");
+  const isin = String(request.data?.isin || "").trim().toUpperCase();
+  if (!SCALABLE_ISIN_PATTERN.test(isin)) {
+    throw new HttpsError("invalid-argument", "ISIN non valido.");
+  }
+  const db = getFirestore();
+  await enforceRateLimit(db, userId, "getScalablePerformanceMatrix", { windowMs: 60_000, maxInWindow: 30 });
+  try {
+    const session = await resolveScalableSessionContext(userId, db);
+    if (!session) throw new HttpsError("failed-precondition", "Integrazione Scalable non attiva.");
+    const source = await readUserScalableQuoteSource(db, userId);
+    const data = await runInSession(
+      session, PERFORMANCE_MATRIX_QUERY, { isin, source, granularity: null }, "BrokerPerformanceMatrix", userId, db,
+    );
+    return { matrix: parsePerformanceMatrix(data, isin) };
+  } catch (err) {
+    if (err instanceof HttpsError) throw err;
+    console.warn(`[getScalablePerformanceMatrix] ${isin}:`, err instanceof Error ? err.message : String(err));
+    throw new HttpsError("unavailable", sanitizeErrorForClient(err, "Rendimenti non disponibili in questo momento."));
+  }
+});
 
 /**
  * Sposta nel documento privato eventuali credenziali rimaste in quello pubblico.

@@ -55,6 +55,8 @@ const readScalableQuotes = async (
       regularMarketChange?: number;
       hasDailyChange?: boolean;
       marketTime?: string;
+      ytdChangePercent?: number | null;
+      isOutdated?: boolean;
       currency?: string;
       updatedAt?: string;
     };
@@ -75,6 +77,8 @@ const readScalableQuotes = async (
           hasDailyChange: hasNativeDaily,
           dailyChangeSource: hasNativeDaily ? 'scalable' : undefined,
           marketTime: item.marketTime,
+          ytdChangePercent: item.ytdChangePercent ?? null,
+          isOutdated: item.isOutdated === true,
         },
       };
     }

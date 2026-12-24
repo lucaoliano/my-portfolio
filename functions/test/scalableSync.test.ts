@@ -4,10 +4,12 @@ import * as crypto from "crypto";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import {
   fetchScalablePortfolioViaGraphQL,
+  fetchScalableSecurityQuotes,
   persistRotatedSession,
   personalIds,
   refreshScalableToken,
 } from "../src/scalableMcp.js";
+import { parsePerformanceMatrix } from "../src/scalableInsights.js";
 
 const ISSUER = "https://secure.scalable.capital";
 const PUBLIC_DOC = "portfolios/u1/settings/integration_scalable";
@@ -218,7 +220,11 @@ const brokerFetch = (override: Record<string, unknown> = {}, seen: Array<{ op: s
     quoteTick: {
       midPrice: 11,
       currency: "EUR",
-      performancesByTimeframe: [{ timeframe: "ONE_DAY", performance: 0.01 }],
+      isOutdated: isin === "US0378331005",
+      performancesByTimeframe: [
+        { timeframe: "ONE_DAY", performance: 0.01 },
+        { timeframe: "YEAR_TO_DATE", performance: "0.125" },
+      ],
     },
   });
   const bp = (v: Doc) => ({ account: { brokerPortfolio: v } });
@@ -245,6 +251,8 @@ const brokerFetch = (override: Record<string, unknown> = {}, seen: Array<{ op: s
     BrokerWatchlist: bp({ watchlist: { items: [] } }),
     BrokerPortfolioGroups: bp({ inventory: { portfolioGroups: { items: [] } } }),
     BrokerPortfolioChart: bp({ timeseries: [] }),
+    WealthPortfolios: { account: { wealthPortfolios: [] } },
+    RetirementProducts: { productList: { single: [] } },
     ...override,
   };
   mockFetch((_url, init) => {
@@ -305,4 +313,111 @@ test("sync: finiti i titoli, le pagine crypto successive non li richiedono di nu
     seen.filter((c) => c.op === "BrokerTransactions").map((c) => c.variables.includeSecurities),
     [true, false],
   );
+});
+
+test("sync: rendimento da inizio anno e prezzo non aggiornato arrivano dalle posizioni", async () => {
+  const seen = brokerFetch();
+  const res = await runSync();
+  assert.deepEqual(res.holdings.map((h) => [h.ytdChangePercent, h.isOutdated]), [[12.5, false], [12.5, true]]);
+  assert.equal(seen.find((c) => c.op === "BrokerHoldings")!.variables.includeYearToDate, true);
+});
+
+test("sync: Wealth e previdenza personali, con apertura in corso e valori mancanti", async () => {
+  const seen = brokerFetch({
+    WealthPortfolios: { account: { wealthPortfolios: [
+      { id: "w1", configuration: "SINGLE", personalizations: { name: "Casa" }, portfolioSummary: { name: "World" } },
+      { id: "w2", configuration: "JOINT" },
+      { id: "w3", configuration: "SINGLE", portfolioSummary: { cancelled: true } },
+      { id: "w4", configuration: "SINGLE", portfolioSummary: { name: "Nuovo" } },
+    ] } },
+    WealthOverview: (v: Doc) => ({ portfolioOverview: { realTimeValuation: v.portfolioId === "w1" ? {
+      dateTime: "2026-12-23T18:00:00", valuation: "1000.50", absoluteReturn: 50, simpleRateOfReturn: 0.04, timeWeightedReturn: "0.05",
+    } : null } }),
+    RetirementProducts: { productList: { single: [
+      { id: "r1", configuration: "SINGLE", state: "INVESTED", accountOpeningStatus: "ACCOUNT_OPENED", productOffering: { displayName: "Pensione" } },
+      { id: "r2", configuration: "SINGLE", state: "CREATED", accountOpeningStatus: "PENDING_ACCOUNT_OPENING", name: "In arrivo" },
+      { id: "r3", configuration: "SINGLE", state: "FULLY_CANCELLED", accountOpeningStatus: "ACCOUNT_OPENED" },
+    ] } },
+    RetirementOverview: { product: { id: "r1", configuration: "SINGLE",
+      performance: { summary: { currency: "EUR", valuation: 2000, timestampUtc: { time: "2026-12-23T18:00:00Z" }, returnsOverTime: [
+        { timeframe: "ONE_YEAR", absoluteReturn: 1, relativeReturn: 0.01 },
+        { timeframe: "MAX", absoluteReturn: 200, relativeReturn: 0.1 },
+      ] } },
+      withdrawalPlan: { phase: "ACCUMULATION", payoutStart: "2050-01", payoutEnd: "2070-01" },
+    } },
+  });
+  const res = await runSync();
+  assert.deepEqual(res.failedSections, []);
+  assert.deepEqual(res.wealthPortfolios, [
+    { id: "w1", name: "Casa", valuation: 1000.5, absoluteReturn: 50, returnPercent: 5, asOf: "2026-12-23T18:00:00" },
+    { id: "w4", name: "Nuovo" },
+  ]);
+  assert.deepEqual(res.retirementAccounts, [
+    { id: "r1", name: "Pensione", valuation: 2000, currency: "EUR", absoluteReturn: 200, returnPercent: 10,
+      asOf: "2026-12-23T18:00:00Z", payoutStart: "2050-01", payoutEnd: "2070-01" },
+    { id: "r2", name: "In arrivo", opening: true },
+  ]);
+  assert.deepEqual(seen.filter((c) => c.op === "RetirementOverview").map((c) => c.variables.productId), ["r1"]);
+});
+
+test("sync: un errore su Wealth o previdenza non blocca il resto", async () => {
+  brokerFetch({ WealthPortfolios: "FAIL", RetirementProducts: "FAIL" });
+  const res = await runSync();
+  assert.deepEqual([...res.failedSections].sort(), ["retirement", "wealth"]);
+  assert.equal(res.holdings.length, 2);
+});
+
+test("parsePerformanceMatrix: ordina dal più recente e ignora i valori mancanti", () => {
+  const isin = "US0378331005";
+  const data = (performanceMatrix: unknown) => ({ financialInstruments: { items: [{ isin, performanceMatrix }] } }) as never;
+  assert.deepEqual(parsePerformanceMatrix(data({ performances: [
+    { granularity: "YEARLY", performances: [
+      { year: 2024, relativePerformance: "0.1" }, { year: 2025, relativePerformance: -0.05 }, { year: 2023, relativePerformance: null },
+    ] },
+    { granularity: "QUARTERLY", performances: [{ year: 2025, quarter: "Q1", relativePerformance: 0 }, { year: 2025, quarter: "Q4", relativePerformance: 0.02 }] },
+    { granularity: "MONTHLY", performances: [{ year: 2025, month: "MARCH", relativePerformance: 0.01 }, { year: 2025, month: "BOH", relativePerformance: 1 }] },
+  ] }), isin), {
+    isin,
+    monthly: [{ year: 2025, period: 3, percent: 1 }],
+    quarterly: [{ year: 2025, period: 4, percent: 2 }, { year: 2025, period: 1, percent: 0 }],
+    yearly: [{ year: 2025, percent: -5 }, { year: 2024, percent: 10 }],
+  });
+  assert.equal(parsePerformanceMatrix(data(null), isin), null);
+  assert.throws(() => parsePerformanceMatrix({}, isin), /assenti/);
+});
+
+const quoteSession = () => ({ keyPair, accountId: "a1", portfolioId: "p1", accessToken: accessToken(3600) });
+const tick = (midPrice: number) => ({
+  midPrice, currency: "EUR", isOutdated: false, performancesByTimeframe: [{ timeframe: "ONE_DAY", performance: 0.02 }],
+});
+const HELD = "IE00B4L5Y983";
+const OTHERS = ["DE0007164600", "FR0000120271", "NL0010273215"];
+
+test("quotazioni: i titoli non in portafoglio arrivano in una sola richiesta, i mancanti uno per uno", async () => {
+  const seen = brokerFetch({
+    Quotes: { financialInstruments: { items: [
+      { isin: OTHERS[0], name: "SAP", quoteTick: tick(200) },
+      { isin: OTHERS[1], name: "Total", quoteTick: tick(60) },
+      { isin: OTHERS[2], name: "ASML", quoteTick: null },
+    ] } },
+    BrokerQuote: { account: { brokerPortfolio: { security: { isin: OTHERS[2], name: "ASML", quoteTick: tick(700) } } } },
+  });
+  const res = await fetchScalableSecurityQuotes("u1", fakeDb({}).db, [HELD, ...OTHERS], quoteSession());
+  assert.deepEqual(Object.values(res).map((q) => q.regularMarketPrice), [11, 200, 60, 700]);
+  assert.equal(res[OTHERS[0]].regularMarketChangePercent, 2);
+  assert.deepEqual(seen.map((c) => c.op), ["BrokerHoldings", "Quotes", "BrokerQuote"]);
+  assert.deepEqual(seen[1].variables.isins, OTHERS);
+});
+
+// Ultimo test: il rifiuto sospende per qualche minuto le richieste in blocco del modulo.
+test("quotazioni: se Scalable rifiuta il blocco si usa la richiesta singola e non si riprova subito", async () => {
+  const seen = brokerFetch({
+    Quotes: "FAIL",
+    BrokerQuote: (v: Doc) => ({ account: { brokerPortfolio: { security: { isin: v.isin, name: "x", quoteTick: tick(5) } } } }),
+  });
+  const run = () => fetchScalableSecurityQuotes("u1", fakeDb({}).db, OTHERS, quoteSession());
+  assert.equal(Object.keys(await run()).length, 3);
+  assert.equal(Object.keys(await run()).length, 3);
+  assert.equal(seen.filter((c) => c.op === "Quotes").length, 1);
+  assert.equal(seen.filter((c) => c.op === "BrokerQuote").length, 6);
 });

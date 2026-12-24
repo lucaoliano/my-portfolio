@@ -15,6 +15,7 @@ import { Transaction, ScalableSecurityNews } from '../../types';
 import { formatNumber, formatQuantity, formatDate, formatSignedCurrency, getCurrencySymbol } from '../../utils/formatters';
 import { CopyableText } from '../../components/CopyableText';
 import { MetricChip } from '../../components/MetricChip';
+import { PerformanceMatrixCard } from '../../components/PerformanceMatrixCard';
 import { AssetPriceChart } from '../../components/AssetPriceChart';
 import { priceKey } from '../../utils/historyBackfill';
 import { calculatePosition } from '../../utils/portfolioAggregator';
@@ -136,6 +137,8 @@ export const AssetDetailsScreen = () => {
             hasDailyChange: hasNativeDaily || prev?.hasDailyChange,
             dailyChangeSource: hasNativeDaily ? 'scalable' : prev?.dailyChangeSource,
             marketTime: q.marketTime || prev?.marketTime,
+            ytdChangePercent: q.ytdChangePercent ?? null,
+            isOutdated: q.isOutdated === true,
             currency: q.currency || 'EUR',
             source: 'scalable',
           }));
@@ -349,6 +352,16 @@ export const AssetDetailsScreen = () => {
               : 'Guadagno in euro non calcolabile: aggiungi il cambio del giorno agli acquisti in valuta'}
           </Text>
         )}
+        {hasRealPrice && typeof liveQuote?.ytdChangePercent === 'number' && (
+          <Text style={styles.fxNote}>
+            Il titolo da inizio anno: {liveQuote.ytdChangePercent >= 0 ? '+' : ''}{formatNumber(liveQuote.ytdChangePercent)}%
+          </Text>
+        )}
+        {hasRealPrice && liveQuote?.isOutdated && (
+          <Text style={styles.unpricedNote}>
+            Prezzo non aggiornato secondo Scalable{liveQuote.marketTime ? `: ultimo dato del ${formatDate(liveQuote.marketTime)}` : ''}
+          </Text>
+        )}
         {hasRealPrice && assetXirr.isExtrapolated && assetXirr.annualizedPercent !== null && (
           <Text style={{ fontSize: 12, color: colors.textSecondary, textAlign: 'center', marginTop: 2, marginBottom: 8 }}>
             *Stima annua (XIRR) su {assetXirr.holdingDays} {assetXirr.holdingDays === 1 ? 'giorno' : 'giorni'} di storico, meno di un anno
@@ -475,6 +488,8 @@ export const AssetDetailsScreen = () => {
           <Text style={[styles.categoryValue, { color: colors.positive }]}>+{currencySymbol}{formatNumber(assetDistributions)}</Text>
         </View>
       )}
+
+      {isScalableConnected && assetIsin && <PerformanceMatrixCard key={assetIsin} isin={assetIsin} />}
 
       {isScalableConnected && assetIsin && (
         <View style={[styles.alertCard, { borderColor: colors.border }]}>

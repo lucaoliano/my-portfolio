@@ -12,9 +12,16 @@ import { buildBackfill, backfillSymbols, buildDailyBackfill, missingWeekdays } f
 import { computePeriodPerformance, periodStart } from '../src/utils/periodPerformance';
 import { estimateWealthTax } from '../src/utils/wealthTax';
 import { bucketCandles, scaleCandles } from '../src/utils/candlesticks';
+import { isPeriodInProgress, monthYear, performanceLabel, scalableOtherAccountsTotal } from '../src/utils/scalableInsights';
 let fails = 0;
 const eq = (label: string, got: unknown, exp: unknown) => { const ok = JSON.stringify(got) === JSON.stringify(exp); if (!ok) fails++; console.log(ok ? 'OK  ' : 'FAIL', label, ok ? '' : `got ${JSON.stringify(got)} exp ${JSON.stringify(exp)}`); };
 const tx = (o: Partial<Transaction>): Transaction => ({ symbol: 'X', name: 'Acme SpA', quantity: 1, purchasePrice: 1, date: '2025-01-01', type: 'BUY', ...o });
+// Rendimenti per periodo e conti Wealth/previdenza
+eq('period labels', [performanceLabel({year:2025,percent:1},'yearly'), performanceLabel({year:2025,period:2,percent:1},'quarterly'), performanceLabel({year:2025,period:12,percent:1},'monthly')], ['2025','2° trim. 2025','Dicembre 2025']);
+const dec = new Date(2026, 11, 24);
+eq('period in progress', [isPeriodInProgress({year:2026,percent:1},'yearly',dec), isPeriodInProgress({year:2026,period:4,percent:1},'quarterly',dec), isPeriodInProgress({year:2026,period:11,percent:1},'monthly',dec), isPeriodInProgress({year:2025,period:12,percent:1},'monthly',dec)], [true,true,false,false]);
+eq('month year', [monthYear('2045-06'), monthYear('2045-13')], ['giugno 2045','2045-13']);
+eq('other accounts total', scalableOtherAccountsTotal({ wealthPortfolios:[{id:'w',name:'W',valuation:100.5},{id:'x',name:'X'}], retirementAccounts:[{id:'r',name:'R',valuation:50,currency:'EUR'},{id:'s',name:'S',valuation:9,currency:'USD'}] }), 150.5);
 // PMC
 let r = c([tx({quantity:10,purchasePrice:100,date:'2025-01-01'}),tx({quantity:10,purchasePrice:200,date:'2025-02-01'}),tx({type:'SELL',quantity:10,purchasePrice:150,date:'2025-03-01'})], 2026);
 eq('PMC gain 0', r.realizedTrades[0].realizedGainOrLoss, 0);

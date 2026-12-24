@@ -16,6 +16,10 @@ export interface YahooQuote {
   dailyChangeSource?: 'scalable' | 'yahoo';
   /** Ora dell'ultimo prezzo di mercato, se nota */
   marketTime?: string;
+  /** Rendimento del titolo da inizio anno, in percentuale (solo Scalable) */
+  ytdChangePercent?: number | null;
+  /** true = Scalable segnala che il prezzo non è aggiornato */
+  isOutdated?: boolean;
 }
 
 export interface DailyChange {

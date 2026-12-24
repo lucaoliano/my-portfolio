@@ -62,6 +62,18 @@ test.describe('Integrations E2E Tests', () => {
             lastSyncedAt: { stringValue: new Date().toISOString() },
             autoSync: { booleanValue: true },
             includeCashInTotal: { booleanValue: true },
+            wealthPortfolios: { arrayValue: { values: [{ mapValue: { fields: {
+              id: { stringValue: 'w1' },
+              name: { stringValue: 'Wealth Casa' },
+              valuation: { doubleValue: 1000.5 },
+              returnPercent: { doubleValue: 5 },
+              asOf: { stringValue: '2026-12-23T18:00:00' },
+            } } }] } },
+            retirementAccounts: { arrayValue: { values: [{ mapValue: { fields: {
+              id: { stringValue: 'r1' },
+              name: { stringValue: 'Pensione' },
+              opening: { booleanValue: true },
+            } } }] } },
           },
         }),
       });
@@ -105,6 +117,9 @@ test.describe('Integrations E2E Tests', () => {
 
     // 3. Verifica la presenza della sezione "Stato del conto" o "Liquidità"
     await expect(page.getByText('Conto collegato')).toBeVisible({ timeout: 10000 });
+
+    await expect(page.getByText('Wealth Casa')).toBeVisible();
+    await expect(page.getByText('Apertura in corso')).toBeVisible();
 
     // 4. Verifica pulsante "Sincronizza ora"
     const syncBtn = page.getByRole('button', { name: /Sincronizza ora/i });

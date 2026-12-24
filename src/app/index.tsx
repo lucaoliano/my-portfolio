@@ -29,6 +29,7 @@ import { calculateCashYield, interestCapFor } from '../utils/cashInterest';
 import { getTriggeredAlerts, getApproachingAlerts } from '../utils/priceAlerts';
 import { syncScalablePortfolio, saveScalableConfig } from '../services/scalableMcp';
 import { usePeriodSeries } from '../hooks/usePeriodSeries';
+import { scalableOtherAccountsTotal } from '../utils/scalableInsights';
 import { PERIODS, ScalablePeriodKey, PeriodResult, computePeriodPerformance, nowEurByPriceKey, periodStart } from '../utils/periodPerformance';
 
 // Oltre questa distanza di scroll il bilancio esce dallo schermo e il titolo della barra lo riprende
@@ -536,6 +537,7 @@ export const PortfolioScreen = () => {
   if (isScalableConnected && lastSyncLabel && lastSyncDate && !isToday(lastSyncDate)) statusParts.push(lastSyncLabel);
   const activePortfolio = portfolios.find(p => p.id === selectedPortfolioId);
   const portfolioPrefix = activePortfolio && selectedPortfolioId !== 'all' ? `${activePortfolio.name} · ` : '';
+  const otherAccountsTotal = scalableOtherAccountsTotal(scalableConfig);
   const cashExcluded = scalableCash > 0 && !includeCashInTotal;
   const heroLabel = cashExcluded ? `${portfolioPrefix}Valore dei titoli` : `${portfolioPrefix}Bilancio totale`;
   const unreachable = quotesError ? 'servizio prezzi non raggiungibile' : 'cambio non disponibile';
@@ -766,6 +768,25 @@ export const PortfolioScreen = () => {
             </Text>
           </View>
           <Text style={styles.cashRowValue}>€{formatNumber(scalableCash)}</Text>
+          <ChevronRight size={16} color={colors.textSecondary} style={{ marginLeft: 4 }} />
+        </TouchableOpacity>
+      )}
+
+      {/* Wealth e previdenza: conti separati, mai sommati al totale dei titoli */}
+      {isScalableConnected && !isSubPortfolio && otherAccountsTotal > 0 && (
+        <TouchableOpacity
+          style={styles.cashRow}
+          onPress={() => router.push('/integrations/scalable')}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={`Wealth e previdenza Scalable €${formatNumber(otherAccountsTotal)}, non inclusi nel totale`}
+        >
+          <Coins size={18} color={colors.scalable} style={{ marginRight: 10 }} />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.cashRowTitle}>Wealth e previdenza</Text>
+            <Text style={styles.cashRowDetail}>Non inclusi nel totale</Text>
+          </View>
+          <Text style={styles.cashRowValue}>€{formatNumber(otherAccountsTotal)}</Text>
           <ChevronRight size={16} color={colors.textSecondary} style={{ marginLeft: 4 }} />
         </TouchableOpacity>
       )}

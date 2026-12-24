@@ -1,3 +1,5 @@
+import type { ScalableInsightsResponseData } from "./scalableInsights.js";
+
 export const RESOLVE_BROKER_IDS_QUERY = `
   query ResolveBrokerIds($id: ID!) {
     account(id: $id) {
@@ -632,6 +634,7 @@ export const BROKER_WATCHLIST_QUERY = `
               timestampUtc {
                 time
               }
+              isOutdated
               performancesByTimeframe {
                 timeframe
                 performance
@@ -721,7 +724,7 @@ export interface QuotePerformanceEntry {
   simpleAbsoluteReturn?: number | string;
 }
 
-export interface ScalableGraphQLResponseData {
+export interface ScalableGraphQLResponseData extends ScalableInsightsResponseData {
   revokeAuthAccessToken?: boolean;
   is2faOnLoginEnabled?: { enabled?: boolean; hasApprovedSession?: boolean };
   start2faOnLogin?: { mfaSessionId?: string };
@@ -765,6 +768,12 @@ export interface ScalableGraphQLResponseData {
   account?: {
     id?: string;
     brokerPortfolios?: Array<{ id?: string; configuration?: string }>;
+    wealthPortfolios?: Array<{
+      id?: string;
+      configuration?: string;
+      personalizations?: { name?: string | null } | null;
+      portfolioSummary?: { name?: string | null; cancelled?: boolean | null } | null;
+    }>;
     savingsAccounts?: Array<{ __typename?: string; id?: string; configuration?: string; state?: string }>;
     savingsAccount?: {
       id?: string;
@@ -854,6 +863,7 @@ export interface ScalableGraphQLResponseData {
             midPrice?: number;
             currency?: string;
             timestampUtc?: { time?: string };
+            isOutdated?: boolean;
             performancesByTimeframe?: QuotePerformanceEntry[];
           };
         }>;
@@ -896,6 +906,7 @@ export interface ScalableGraphQLResponseData {
             midPrice?: number;
             currency?: string;
             timestampUtc?: { time?: string };
+            isOutdated?: boolean;
             performancesByTimeframe?: QuotePerformanceEntry[];
           };
         }>;

@@ -37,14 +37,15 @@ import {
   DEFAULT_SCALABLE_MCP_URL,
 } from '../../services/scalableMcp';
 import { ScalableQuoteSource } from '../../services/yahooFinance';
-import { ScalableSavingsPlanCosts } from '../../types';
-import { formatNumber, formatDate, parseLocalNumber, formatInputNumber } from '../../utils/formatters';
+import { ScalableRetirementAccount, ScalableSavingsPlanCosts } from '../../types';
+import { formatNumber, formatDate, getCurrencySymbol, parseLocalNumber, formatInputNumber } from '../../utils/formatters';
 import { useScalableConfig } from '../../hooks/useScalableConfig';
 import { useScalableSavingsPlans } from '../../hooks/useScalableSavingsPlans';
 import { useScalablePriceAlerts } from '../../hooks/useScalablePriceAlerts';
 import { useScalableExtras } from '../../hooks/useScalableExtras';
 import { usePortfolioOverview } from '../../hooks/usePortfolioOverview';
 import { useScalableTaxReport } from '../../hooks/useScalableTaxReport';
+import { monthYear } from '../../utils/scalableInsights';
 import { evaluateAllAlerts } from '../../utils/priceAlerts';
 import { calculateCashYield, interestCapFor, SCALABLE_INTEREST_PLANS, ScalableInterestPlanId } from '../../utils/cashInterest';
 import { frequencyLabel, monthlyEquivalent } from '../../utils/savingsPlans';
@@ -319,6 +320,7 @@ export default function ScalableIntegrationScreen() {
   };
 
   // ---- Liquidità ----
+  const otherAccounts: ScalableRetirementAccount[] = [...(config?.wealthPortfolios ?? []), ...(config?.retirementAccounts ?? [])];
   const cash = typeof config?.cashBalance === 'number' ? config.cashBalance : null;
   const [plan, setPlan] = useState<ScalableInterestPlanId>('custom');
   const [rateInput, setRateInput] = useState('');
@@ -609,7 +611,7 @@ export default function ScalableIntegrationScreen() {
                       { key: 'CONSOLIDATED', label: 'Consolidato' },
                       { key: 'SEIX', label: 'EIX' },
                       { key: 'MUNC', label: 'Gettex' },
-                      { key: 'XVES', label: 'Xetra' },
+                      { key: 'XVES', label: 'Vestima' },
                     ] as const
                   ).map(opt => {
                     const selected = currentQuoteSource === opt.key;
@@ -758,6 +760,41 @@ export default function ScalableIntegrationScreen() {
               {rateSaved && <Text style={styles.muted} accessibilityLiveRegion="polite">Tasso salvato.</Text>}
             </View>
 
+            {/* Wealth e previdenza */}
+            {otherAccounts.length > 0 && (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Wealth e previdenza</Text>
+                <Text style={styles.muted}>Conti gestiti da Scalable. Non sono inclusi nel totale della panoramica.</Text>
+                {otherAccounts.map(account => (
+                  <View key={account.id} style={styles.listRow}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.listTitle} numberOfLines={2}>{account.name}</Text>
+                      <Text style={styles.muted}>
+                        {account.opening ? 'Apertura in corso' : account.asOf ? `Valore del ${formatDate(account.asOf)}` : 'Valore'}
+                      </Text>
+                      {account.payoutStart && (
+                        <Text style={styles.muted}>
+                          Rendita dal {monthYear(account.payoutStart)}{account.payoutEnd ? ` al ${monthYear(account.payoutEnd)}` : ''}
+                        </Text>
+                      )}
+                    </View>
+                    {!account.opening && (
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={styles.value}>
+                          {account.valuation !== undefined ? `${getCurrencySymbol(account.currency ?? 'EUR')}${formatNumber(account.valuation)}` : 'n/d'}
+                        </Text>
+                        {account.returnPercent !== undefined && (
+                          <Text style={[styles.muted, { color: account.returnPercent >= 0 ? colors.positive : colors.negative }]}>
+                            {account.returnPercent >= 0 ? '+' : ''}{formatNumber(account.returnPercent)}%
+                          </Text>
+                        )}
+                      </View>
+                    )}
+                  </View>
+                ))}
+              </View>
+            )}
+
             {/* Piani di accumulo */}
             {plans.length > 0 && (
               <View style={styles.card}>
@@ -873,6 +910,12 @@ export default function ScalableIntegrationScreen() {
                           {item.dailyChangePercent >= 0 ? '+' : ''}{formatNumber(item.dailyChangePercent)}%
                         </Text>
                       )}
+                      {typeof item.ytdChangePercent === 'number' && (
+                        <Text style={styles.muted}>
+                          Da inizio anno {item.ytdChangePercent >= 0 ? '+' : ''}{formatNumber(item.ytdChangePercent)}%
+                        </Text>
+                      )}
+                      {item.isOutdated && <Text style={[styles.muted, { color: colors.warning }]}>Prezzo non aggiornato</Text>}
                     </View>
                   </TouchableOpacity>
                 ))}

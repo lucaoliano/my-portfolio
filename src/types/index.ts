@@ -146,6 +146,40 @@ export interface ScalablePortfolioChartSeries {
   }[];
 }
 
+/** Portafoglio gestito Scalable Wealth, valori in euro */
+export interface ScalableWealthPortfolio {
+  id: string;
+  name: string;
+  valuation?: number;
+  absoluteReturn?: number;
+  returnPercent?: number;
+  asOf?: string;
+}
+
+export interface ScalableRetirementAccount extends ScalableWealthPortfolio {
+  /** true = apertura in corso, nessun saldo disponibile */
+  opening?: boolean;
+  currency?: string;
+  /** Mesi "AAAA-MM" */
+  payoutStart?: string;
+  payoutEnd?: string;
+}
+
+export interface ScalablePerformanceEntry {
+  year: number;
+  /** 1-12 per i mesi, 1-4 per i trimestri, assente per gli anni */
+  period?: number;
+  percent: number;
+}
+
+/** Rendimenti di un titolo per periodo, dal più recente */
+export interface ScalablePerformanceMatrix {
+  isin: string;
+  monthly: ScalablePerformanceEntry[];
+  quarterly: ScalablePerformanceEntry[];
+  yearly: ScalablePerformanceEntry[];
+}
+
 export interface ScalableMcpConfig {
   enabled: boolean;
   serverUrl: string; // e.g. 'https://mcp.scalable.capital/mcp'
@@ -170,6 +204,8 @@ export interface ScalableMcpConfig {
   overnightInterestBearingAmount?: number;
   fixedTermBalance?: number;
   fixedTermAccounts?: ScalableFixedTermAccount[];
+  wealthPortfolios?: ScalableWealthPortfolio[];
+  retirementAccounts?: ScalableRetirementAccount[];
   selectedPortfolioId?: string;
   availablePortfolioIds?: string[];
   syncPortfolioGroups?: boolean;
@@ -251,6 +287,8 @@ export interface ScalableWatchlistItem {
   type: string;
   currentPrice?: number;
   dailyChangePercent?: number;
+  ytdChangePercent?: number;
+  isOutdated?: boolean;
   currency?: string;
 }
 
