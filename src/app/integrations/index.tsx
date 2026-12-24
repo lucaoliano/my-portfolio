@@ -2,7 +2,7 @@ import React from 'react';
 import { View, StyleSheet, ScrollView, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { ChevronRight, Lock } from 'lucide-react-native';
+import { ChevronRight, Lock } from '../../components/icons';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import { useAppTheme } from '../../theme/ThemeContext';
 import { ThemeColors } from '../../theme/colors';

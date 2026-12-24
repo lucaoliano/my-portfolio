@@ -5,7 +5,7 @@ import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, FlatList, TouchableOpacity, ActivityIndicator, Modal, Pressable, Alert, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ChevronRight, Plus, Copy, Bell, TrendingDown, TrendingUp, Newspaper } from 'lucide-react-native';
+import { ChevronRight, Plus, Copy, Bell, TrendingDown, TrendingUp, Newspaper } from '../../components/icons';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import * as Clipboard from 'expo-clipboard';
 import { useAppTheme } from '../../theme/ThemeContext';

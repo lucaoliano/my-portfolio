@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { CheckCircle2, AlertCircle, RefreshCw, Copy, ExternalLink, ChevronRight, Lock } from 'lucide-react-native';
+import { CheckCircle2, AlertCircle, RefreshCw, Copy, ExternalLink, ChevronRight, Lock } from '../../components/icons';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import * as Clipboard from 'expo-clipboard';
 

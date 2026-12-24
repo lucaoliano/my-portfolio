@@ -4,7 +4,7 @@ import { radii, continuousCurve } from '../theme/radius';
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Alert, ScrollView, TextInput, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Trash2, Edit2, Check, Plus, ChevronUp, ChevronDown, X } from 'lucide-react-native';
+import { Trash2, Edit2, Check, Plus, ChevronUp, ChevronDown, X } from '../components/icons';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { useAppTheme } from '../theme/ThemeContext';
 import { db, auth } from '../config/firebase';

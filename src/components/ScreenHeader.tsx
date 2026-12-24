@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, StyleSheet, Pressable, StyleProp, ViewStyle, TextStyle } from 'react-native';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, X } from 'lucide-react-native';
+import { ArrowLeft, X } from './icons';
 import { useAppTheme } from '../theme/ThemeContext';
 import { spacing } from '../theme/spacing';
 import { radii, continuousCurve } from '../theme/radius';

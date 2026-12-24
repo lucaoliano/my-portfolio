@@ -14,7 +14,7 @@ import {
   Coins,
   Scale,
   Lightbulb,
-} from 'lucide-react-native';
+} from './icons';
 import { useAppTheme } from '../theme/ThemeContext';
 import { ThemeColors, withAlpha } from '../theme/colors';
 import { formatNumber } from '../utils/formatters';

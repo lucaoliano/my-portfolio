@@ -30,7 +30,7 @@ import {
   Coins,
   Cpu,
   Download,
-} from 'lucide-react-native';
+} from '../components/icons';
 
 import { useAppTheme } from '../theme/ThemeContext';
 import { formatNumber, formatDecimal, formatSignedCurrency } from '../utils/formatters';

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ScreenHeader } from '../components/ScreenHeader';
-import { AlertCircle } from 'lucide-react-native';
+import { AlertCircle } from '../components/icons';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 
 import { useAppTheme } from '../theme/ThemeContext';

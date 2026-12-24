@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, Alert, ScrollView, TextInput, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Trash2, Edit2, Check, Plus, ChevronUp, ChevronDown, X, Star } from 'lucide-react-native';
+import { Trash2, Edit2, Check, Plus, ChevronUp, ChevronDown, X, Star } from '../components/icons';
 import { useAppTheme } from '../theme/ThemeContext';
 import { ThemeColors, withAlpha } from '../theme/colors';
 import { spacing } from '../theme/spacing';

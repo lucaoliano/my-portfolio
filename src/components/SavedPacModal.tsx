@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
-import { X, Trash2, Download, Plus, Check, FileText, RefreshCw, AlertCircle } from 'lucide-react-native';
+import { X, Trash2, Download, Plus, Check, FileText, RefreshCw, AlertCircle } from './icons';
 import { ThemeColors, withAlpha } from '../theme/colors';
 import { radii, continuousCurve } from '../theme/radius';
 import { useAppTheme } from '../theme/ThemeContext';

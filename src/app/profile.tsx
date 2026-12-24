@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { View, StyleSheet, Pressable, Modal, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { ChevronRight, User as UserIcon, LogOut, Calculator, Settings, Lock, Trash2 } from 'lucide-react-native';
+import { ChevronRight, User as UserIcon, LogOut, Calculator, Settings, Lock, Trash2 } from '../components/icons';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { useAppTheme } from '../theme/ThemeContext';
 import { ThemeColors } from '../theme/colors';

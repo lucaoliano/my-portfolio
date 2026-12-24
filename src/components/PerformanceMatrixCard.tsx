@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { CalendarRange } from 'lucide-react-native';
+import { CalendarRange } from './icons';
 import { useAppTheme } from '../theme/ThemeContext';
 import { ThemeColors, withAlpha } from '../theme/colors';
 import { fetchScalablePerformanceMatrix } from '../services/scalableMcp';

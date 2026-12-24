@@ -12,7 +12,14 @@ module.exports = defineConfig([
     ignores: ["dist/*"],
     rules: {
       "@typescript-eslint/no-explicit-any": "error",
-      "unused-imports/no-unused-imports": "error"
+      "unused-imports/no-unused-imports": "error",
+      // La radice di lucide porta nel bundle web tutte le icone: si passa da src/components/icons.ts
+      "no-restricted-imports": ["error", {
+        paths: [{
+          name: "lucide-react-native",
+          message: "Importa da src/components/icons (aggiungi lì l'icona che ti serve)."
+        }]
+      }]
     },
   }
 ]);

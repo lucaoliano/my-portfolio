@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { RefreshCw, AlertCircle, Info } from 'lucide-react-native';
+import { RefreshCw, AlertCircle, Info } from '../components/icons';
 import { ScreenHeader } from '../components/ScreenHeader';
 
 import { useAppTheme } from '../theme/ThemeContext';

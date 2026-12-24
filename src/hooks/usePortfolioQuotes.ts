@@ -27,6 +27,8 @@ export interface PortfolioQuotesState {
   /** Messaggio leggibile se l'ultimo aggiornamento è fallito; le quotazioni precedenti restano */
   error: string | null;
   updatedAt: Date | null;
+  /** true = prezzi salvati, mostrati mentre è in corso la sync: non vanno registrati nello storico */
+  provisional: boolean;
   refresh: (showRefreshIndicator?: boolean) => Promise<void>;
 }
 
@@ -40,10 +42,14 @@ interface CachedScalableEntry {
 const readScalableQuotes = async (
   userId: string,
   transactions: Transaction[]
-): Promise<{ quotes: Record<string, YahooQuote>; staleSymbols: Set<string> }> => {
+): Promise<{
+  quotes: Record<string, YahooQuote>;
+  staleSymbols: Set<string>;
+  updatedAtMs: Record<string, number>;
+}> => {
   const entries: Record<string, CachedScalableEntry> = {};
   const snap = await getDoc(doc(db, 'portfolios', userId, 'settings', 'scalable_quotes'));
-  if (!snap.exists()) return { quotes: {}, staleSymbols: new Set() };
+  if (!snap.exists()) return { quotes: {}, staleSymbols: new Set(), updatedAtMs: {} };
 
   const nowMs = Date.now();
   for (const [sym, q] of Object.entries(snap.data())) {
@@ -106,13 +112,57 @@ const readScalableQuotes = async (
 
   const quotes: Record<string, YahooQuote> = {};
   const staleSymbols = new Set<string>();
+  const updatedAtMs: Record<string, number> = {};
   for (const [sym, entry] of Object.entries(entries)) {
     quotes[sym] = entry.quote;
+    updatedAtMs[sym] = entry.updatedAtMs;
     if (!entry.updatedAtMs || (nowMs - entry.updatedAtMs) >= SCALABLE_QUOTE_TTL_MS) {
       staleSymbols.add(sym);
     }
   }
-  return { quotes, staleSymbols };
+  return { quotes, staleSymbols, updatedAtMs };
+};
+
+// Ignora le posizioni completamente chiuse (quantità 0): non servono quotazioni
+const openSymbolsOf = (txs: Transaction[]): Set<string> => {
+  const qtyByPosition: Record<string, number> = {};
+  txs.forEach(t => {
+    const key = `${t.portfolioId || 'default'}::${t.symbol}`;
+    const qty = Number(t.quantity) || 0;
+    qtyByPosition[key] = (qtyByPosition[key] || 0) + (t.type === 'SELL' ? -qty : qty);
+  });
+  const openSymbols = new Set<string>();
+  txs.forEach(t => {
+    const key = `${t.portfolioId || 'default'}::${t.symbol}`;
+    if ((qtyByPosition[key] || 0) > 1e-9) {
+      openSymbols.add(t.symbol);
+    }
+  });
+  return openSymbols;
+};
+
+/**
+ * I soli prezzi salvati, senza chiamate di rete. null se non bastano per un totale corretto:
+ * manca un titolo aperto, oppure servirebbe un cambio (che non è salvato).
+ */
+const readSavedQuotes = async (userId: string, txs: Transaction[]) => {
+  const { quotes, updatedAtMs } = await readScalableQuotes(userId, txs);
+  const open = openSymbolsOf(txs);
+  const isEur = (currency?: string) => !currency || currency.toUpperCase() === 'EUR';
+  const complete = open.size > 0
+    && Array.from(open).every(s => quotes[s] && isEur(quotes[s].currency))
+    && txs.every(t => !open.has(t.symbol) || t.source === 'scalable_mcp' || isEur(t.currency));
+  if (!complete) return null;
+
+  // L'ora mostrata è quella del prezzo salvato più vecchio tra i titoli aperti
+  const times = Array.from(open).map(s => updatedAtMs[s]).filter(ms => ms > 0);
+  for (const [sym, q] of Object.entries(quotes)) {
+    // Senza ora di mercato la variazione di ieri passerebbe per quella di oggi: vale l'ora del salvataggio
+    if (!q.marketTime && updatedAtMs[sym] > 0) {
+      quotes[sym] = { ...q, marketTime: new Date(updatedAtMs[sym]).toISOString() };
+    }
+  }
+  return { quotes, updatedAt: times.length > 0 ? new Date(Math.min(...times)) : null };
 };
 
 /**
@@ -132,6 +182,9 @@ export const usePortfolioQuotes = (
   const [loading, setLoading] = useState(!cached);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [provisional, setProvisional] = useState(false);
+  // Utente per cui ci sono già quotazioni aggiornate: i prezzi salvati non devono coprirle
+  const freshForRef = useRef<string | null>(cached?.userId ?? null);
   const transactionsRef = useRef(transactions);
   const deferRef = useRef(deferInitialFetch);
   const prevDeferRef = useRef(deferInitialFetch);
@@ -150,6 +203,7 @@ export const usePortfolioQuotes = (
       setFxRates({});
       setUpdatedAt(null);
       setError(null);
+      setProvisional(false);
       setLoading(false);
       setRefreshing(false);
       return;
@@ -158,25 +212,13 @@ export const usePortfolioQuotes = (
       didFetchDuringDeferRef.current = true;
     }
     const txs = transactionsRef.current;
-    // Ignora le posizioni completamente chiuse (quantità 0): non servono quotazioni live
-    const qtyByPosition: Record<string, number> = {};
-    txs.forEach(t => {
-      const key = `${t.portfolioId || 'default'}::${t.symbol}`;
-      const qty = Number(t.quantity) || 0;
-      qtyByPosition[key] = (qtyByPosition[key] || 0) + (t.type === 'SELL' ? -qty : qty);
-    });
-    const openSymbols = new Set<string>();
-    txs.forEach(t => {
-      const key = `${t.portfolioId || 'default'}::${t.symbol}`;
-      if ((qtyByPosition[key] || 0) > 1e-9) {
-        openSymbols.add(t.symbol);
-      }
-    });
+    const openSymbols = openSymbolsOf(txs);
     const uniqueSymbols = Array.from(openSymbols);
 
     if (uniqueSymbols.length === 0) {
       setQuotes({});
       setError(null);
+      setProvisional(false);
       setLoading(false);
       setRefreshing(false);
       return;
@@ -300,6 +342,8 @@ export const usePortfolioQuotes = (
         const now = new Date();
         setError(null);
         setUpdatedAt(now);
+        setProvisional(false);
+        freshForRef.current = userId;
         if (userId) lastQuotes = { userId, quotes: next, fxRates: rates, updatedAt: now };
       }
     } catch (err) {
@@ -317,12 +361,14 @@ export const usePortfolioQuotes = (
 
     if (!userId) {
       lastQuotes = null;
+      freshForRef.current = null;
       didFetchDuringDeferRef.current = false;
       const clearId = setTimeout(() => {
         setQuotes({});
         setFxRates({});
         setUpdatedAt(null);
         setError(null);
+        setProvisional(false);
         setLoading(false);
       }, 0);
       return () => clearTimeout(clearId);
@@ -342,5 +388,23 @@ export const usePortfolioQuotes = (
     return () => clearTimeout(timeoutId);
   }, [userId, transactions, transactionsLoading, deferInitialFetch, refresh]);
 
-  return { quotes, fxRates, loading, refreshing, error, updatedAt, refresh };
+  // Mentre la sync è in corso: subito i prezzi salvati, senza interrogare i servizi prezzi.
+  // Se non bastano per tutti i titoli resta lo scheletro, come prima, fino alla fine della sync.
+  useEffect(() => {
+    if (!userId || !deferInitialFetch || transactionsLoading || freshForRef.current === userId) return;
+    let cancelled = false;
+    readSavedQuotes(userId, transactions)
+      .then(saved => {
+        if (cancelled || !saved || freshForRef.current === userId) return;
+        setQuotes(saved.quotes);
+        setFxRates({});
+        setUpdatedAt(saved.updatedAt);
+        setProvisional(true);
+        setLoading(false);
+      })
+      .catch(err => console.warn('Error reading scalable quotes:', err));
+    return () => { cancelled = true; };
+  }, [userId, transactions, transactionsLoading, deferInitialFetch]);
+
+  return { quotes, fxRates, loading, refreshing, error, updatedAt, provisional, refresh };
 };

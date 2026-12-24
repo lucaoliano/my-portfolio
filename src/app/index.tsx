@@ -7,7 +7,7 @@ import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { View, Text, StyleSheet, FlatList, ActivityIndicator, TouchableOpacity, RefreshControl, Modal, Pressable, ScrollView } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { LogOut, Search, ChevronRight, ChevronDown, PieChart as PieChartIcon, Settings, Menu, X, User, Calculator, Cpu, Coins, Bell, Receipt, Landmark, RefreshCw, CheckCircle2, AlertCircle, FolderCog, Plus, Link2, Briefcase, Sun, Moon } from 'lucide-react-native';
+import { LogOut, Search, ChevronRight, ChevronDown, PieChart as PieChartIcon, Settings, Menu, X, User, Calculator, Cpu, Coins, Bell, Receipt, Landmark, RefreshCw, CheckCircle2, AlertCircle, FolderCog, Plus, Link2, Briefcase, Sun, Moon } from '../components/icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { useAppTheme } from '../theme/ThemeContext';
@@ -21,6 +21,7 @@ import { HealthCheckSummaryRow } from '../components/PortfolioHealthCheckCard';
 import { auth, signOutAndClearData } from '../config/firebase';
 import { Coverage, GroupedPortfolio } from '../types';
 
+import type { YahooQuote } from '../services/yahooFinance';
 import { usePortfolioOverview } from '../hooks/usePortfolioOverview';
 import { usePortfolioHistory, HistorySnapshot } from '../hooks/usePortfolioHistory';
 import { PortfolioTrendChart, TimeframeKey } from '../components/PortfolioTrendChart';
@@ -56,6 +57,10 @@ const friendlySyncError = (msg: string) => {
   }
   return 'Sincronizzazione non riuscita. I dati mostrati sono quelli dell\'ultima sincronizzazione.';
 };
+
+// Stesso riferimento a ogni render: lo storico non deve vedere prezzi "nuovi" a vuoto
+const NO_PRICES: Record<string, number | null> = {};
+const NO_QUOTES: Record<string, YahooQuote> = {};
 
 const TIMEFRAMES: TimeframeKey[] = ['1G', '1S', '1M', 'YTD', '1A', 'MAX'];
 const isScalablePeriodKey = (m: string): m is ScalablePeriodKey => PERIODS.some(p => p.key === m);
@@ -109,6 +114,8 @@ export const PortfolioScreen = () => {
   } = usePortfolioOverview(userId, selectedPortfolioId, { deferInitialQuotes: !autoSyncSettled });
   const { alerts: scalableAlerts } = useScalablePriceAlerts(userId);
   const { quotes, refreshing, error: quotesError, updatedAt: quotesUpdatedAt, refresh: refreshQuotes } = quotesState;
+  // Prezzi salvati o sync ancora in corso: si mostrano, ma non si registra nulla che ne dipenda
+  const provisionalData = !autoSyncSettled || quotesState.provisional;
 
   const nativeOneDay = useMemo(() => {
     if (!useNativeScalableTotals || !scalablePortfolioSeries) return null;
@@ -136,7 +143,7 @@ export const PortfolioScreen = () => {
   const isSubPortfolio = selectedPortfolioId !== 'all' && (portfolios?.length || 0) > 1;
   // Fotografia del giorno per lo storico: solo con prezzi freschi e per la vista globale (non per singoli sottoportafogli)
   const historySnapshot = useMemo<HistorySnapshot | null>(() => {
-    if (isSubPortfolio) return null;
+    if (isSubPortfolio || provisionalData) return null;
     if (isInitialLoading || quotesError || !quotesUpdatedAt || effectiveTotalValue <= 0) return null;
     return {
       invested: effectiveTotalValue,
@@ -144,7 +151,7 @@ export const PortfolioScreen = () => {
       cash: scalableCash,
       complete: aggregation.missingPriceSymbols.length === 0 && aggregation.fxMissingSymbols.length === 0,
     };
-  }, [isSubPortfolio, isInitialLoading, quotesError, quotesUpdatedAt, effectiveTotalValue, aggregation.globalInvested, aggregation.missingPriceSymbols.length, aggregation.fxMissingSymbols.length, scalableCash]);
+  }, [isSubPortfolio, provisionalData, isInitialLoading, quotesError, quotesUpdatedAt, effectiveTotalValue, aggregation.globalInvested, aggregation.missingPriceSymbols.length, aggregation.fxMissingSymbols.length, scalableCash]);
   // Prezzo attuale in euro per quota, per chiave di prezzo: raccorda storico ricostruito e rendimento per periodo
   const nowEurByKey = useMemo(() => nowEurByPriceKey(aggregation.globalAssets, transactions), [aggregation.globalAssets, transactions]);
   // L'ultimo punto del grafico è lo stesso numero mostrato in alto, anche con prezzi non freschi
@@ -153,7 +160,8 @@ export const PortfolioScreen = () => {
     () => (isInitialLoading || effectiveTotalValue <= 0 ? null : { invested: effectiveTotalValue, costBasis: aggregation.globalInvested }),
     [isInitialLoading, effectiveTotalValue, aggregation.globalInvested]
   );
-  const historyPoints = usePortfolioHistory(userId, historySnapshot, transactions, nowEurByKey, {
+  // Anche la ricostruzione dei giorni passati scrive nello storico: aspetta prezzi aggiornati
+  const historyPoints = usePortfolioHistory(userId, historySnapshot, transactions, provisionalData ? NO_PRICES : nowEurByKey, {
     isSubPortfolio,
     subPortfolioKey: `${selectedPortfolioId}:${transactions.length}`,
   });
@@ -199,7 +207,7 @@ export const PortfolioScreen = () => {
   const [scalableSyncing, setScalableSyncing] = useState(false);
   const [syncBanner, setSyncBanner] = useState<{
     message: string;
-    type: 'syncing' | 'success' | 'error';
+    type: 'syncing' | 'success' | 'partial' | 'error';
     sessionExpired?: boolean;
   } | null>(null);
   const autoSyncTriggeredRef = useRef(false);
@@ -242,9 +250,18 @@ export const PortfolioScreen = () => {
         parts.push(plural(res.deduplicatedCount, 'duplicato unificato', 'duplicati unificati'));
       }
 
-      const successDetail = parts.length > 0 ? parts.join(', ') : 'portafoglio e liquidità aggiornati';
-      setSyncBanner({ type: 'success', message: `Scalable sincronizzato: ${successDetail}` });
-      bannerTimeoutRef.current = setTimeout(() => setSyncBanner(null), 4500);
+      if (res.incompleteSections?.length) {
+        // Resta visibile finché l'utente non lo chiude, come gli errori
+        const detail = parts.length > 0 ? `${parts.join(', ')}. ` : '';
+        setSyncBanner({
+          type: 'partial',
+          message: `Sincronizzazione parziale: ${detail}Scalable non ha risposto per alcuni dati, che restano quelli dell'ultima volta.`,
+        });
+      } else {
+        const successDetail = parts.length > 0 ? parts.join(', ') : 'portafoglio e liquidità aggiornati';
+        setSyncBanner({ type: 'success', message: `Scalable sincronizzato: ${successDetail}` });
+        bannerTimeoutRef.current = setTimeout(() => setSyncBanner(null), 4500);
+      }
     } catch (err: unknown) {
       const msg = (err as Error)?.message || '';
       console.error('Errore sincronizzazione Scalable:', err);
@@ -256,8 +273,10 @@ export const PortfolioScreen = () => {
     }
   };
 
-  const triggeredAlerts = useMemo(() => getTriggeredAlerts(scalableAlerts, quotes), [scalableAlerts, quotes]);
-  const approachingAlerts = useMemo(() => getApproachingAlerts(scalableAlerts, quotes), [scalableAlerts, quotes]);
+  // Sui prezzi salvati non si annuncia "soglia raggiunta": restano solo gli stati dichiarati da Scalable
+  const alertQuotes = quotesState.provisional ? NO_QUOTES : quotes;
+  const triggeredAlerts = useMemo(() => getTriggeredAlerts(scalableAlerts, alertQuotes), [scalableAlerts, alertQuotes]);
+  const approachingAlerts = useMemo(() => getApproachingAlerts(scalableAlerts, alertQuotes), [scalableAlerts, alertQuotes]);
 
   useEffect(() => {
     const loadPreferences = async () => {
@@ -1228,6 +1247,7 @@ export const PortfolioScreen = () => {
             { bottom: insets.bottom + spacing.lg },
             syncBanner.type === 'syncing' && styles.syncBannerSyncing,
             syncBanner.type === 'success' && styles.syncBannerSuccess,
+            syncBanner.type === 'partial' && styles.syncBannerPartial,
             syncBanner.type === 'error' && styles.syncBannerError,
           ]}
           accessibilityLiveRegion="polite"
@@ -1250,7 +1270,7 @@ export const PortfolioScreen = () => {
             ) : syncBanner.type === 'success' ? (
               <CheckCircle2 size={18} color={colors.positive} style={{ marginRight: 10 }} />
             ) : (
-              <AlertCircle size={18} color={colors.negative} style={{ marginRight: 10 }} />
+              <AlertCircle size={18} color={syncBanner.type === 'partial' ? colors.warning : colors.negative} style={{ marginRight: 10 }} />
             )}
             <Text style={styles.syncBannerText}>{syncBanner.message}</Text>
           </TouchableOpacity>
@@ -1552,6 +1572,10 @@ const getStyles = (colors: ThemeColors) => StyleSheet.create({
   syncBannerSuccess: {
     backgroundColor: colors.card,
     borderColor: withAlpha(colors.positive, 0.35),
+  },
+  syncBannerPartial: {
+    backgroundColor: colors.card,
+    borderColor: withAlpha(colors.warning, 0.35),
   },
   syncBannerError: {
     backgroundColor: colors.negativeSurface,

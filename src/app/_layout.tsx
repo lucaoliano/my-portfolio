@@ -3,7 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import { Stack, useRouter, useSegments, ThemeProvider as ExpoThemeProvider, DefaultTheme, DarkTheme } from 'expo-router';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { View, AppState, AppStateStatus, ActivityIndicator, Platform } from 'react-native';
-import { Lock } from 'lucide-react-native';
+import { Lock } from '../components/icons';
 
 import '../global.css';
 import { ThemeProvider, useAppTheme } from '../theme/ThemeContext';

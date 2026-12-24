@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { View, StyleSheet, TouchableOpacity, Switch, ActivityIndicator, Platform, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Check } from 'lucide-react-native';
+import { Check } from '../components/icons';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { useAppTheme, ThemePreference } from '../theme/ThemeContext';
 import { ThemeColors } from '../theme/colors';

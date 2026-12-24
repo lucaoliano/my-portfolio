@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Copy, Check, Plus, Trash2, AlertCircle } from 'lucide-react-native';
+import { Copy, Check, Plus, Trash2, AlertCircle } from './icons';
 import { ScreenHeader } from './ScreenHeader';
 import * as Clipboard from 'expo-clipboard';
 import { addDoc, collection, deleteDoc, doc, getDoc, updateDoc } from 'firebase/firestore';

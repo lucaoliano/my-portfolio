@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Text, TextProps, TouchableOpacity, Modal, View, Pressable, StyleSheet, useWindowDimensions, Platform, StyleProp, ViewStyle } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import { Copy } from 'lucide-react-native';
+import { Copy } from './icons';
 import { useAppTheme } from '../theme/ThemeContext';
 import { ThemeColors } from '../theme/colors';
 import { radii, continuousCurve } from '../theme/radius';
