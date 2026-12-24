@@ -13,6 +13,8 @@ export interface Transaction {
   externalId?: string;
   currency?: string;
   isin?: string;
+  /** Deposito Scalable da cui arriva il movimento; assente sui movimenti manuali o precedenti */
+  scalablePortfolioId?: string;
   /** Commissioni in euro */
   fee?: number;
   taxes?: number;
@@ -180,6 +182,14 @@ export interface ScalablePerformanceMatrix {
   yearly: ScalablePerformanceEntry[];
 }
 
+/** Titolo la cui quantità nell'app non coincide con quella dichiarata da Scalable */
+export interface ScalablePositionMismatch {
+  isin: string;
+  name: string;
+  appQuantity: number;
+  scalableQuantity: number;
+}
+
 export interface ScalableMcpConfig {
   enabled: boolean;
   serverUrl: string; // e.g. 'https://mcp.scalable.capital/mcp'
@@ -208,6 +218,10 @@ export interface ScalableMcpConfig {
   retirementAccounts?: ScalableRetirementAccount[];
   selectedPortfolioId?: string;
   availablePortfolioIds?: string[];
+  /** Deposito dell'ultima sincronizzazione completa riuscita */
+  syncedPortfolioId?: string;
+  lastFullSyncAt?: string;
+  positionMismatches?: ScalablePositionMismatch[];
   syncPortfolioGroups?: boolean;
   buyingPower?: {
     cashAvailableToInvest?: number;

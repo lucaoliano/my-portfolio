@@ -40,6 +40,8 @@ export interface SyncResult {
   cashBalance?: number;
   /** Parti non aggiornate per un errore di Scalable: restano i dati precedenti */
   incompleteSections?: string[];
+  /** 'quick' = aggiornate solo liquidità e quotazioni; assente con server non aggiornato */
+  mode?: 'quick' | 'full';
   syncedAt: string;
 }
 
@@ -74,12 +76,16 @@ export async function testScalableMcpConnection(
 /**
  * Calls the backend Cloud Function to synchronize transactions, positions, and cash balance from Scalable Capital MCP.
  */
-export async function syncScalablePortfolio(options?: { targetGroup?: string }): Promise<SyncResult> {
-  const syncCallable = httpsCallable<{ targetGroup?: string }, SyncResult>(
+export async function syncScalablePortfolio(options?: {
+  targetGroup?: string;
+  /** 'auto' lascia al server scegliere la sincronizzazione rapida; predefinita: completa */
+  mode?: 'auto' | 'full';
+}): Promise<SyncResult> {
+  const syncCallable = httpsCallable<{ targetGroup?: string; mode?: 'auto' | 'full' }, SyncResult>(
     functions,
     'syncScalablePortfolio'
   );
-  const result = await syncCallable({ targetGroup: options?.targetGroup || 'Scalable' });
+  const result = await syncCallable({ targetGroup: options?.targetGroup || 'Scalable', mode: options?.mode || 'full' });
   return result.data;
 }
 
