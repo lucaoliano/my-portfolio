@@ -15,6 +15,7 @@ import {
   scalablePendingAuthRef,
   scalablePublicConfigRef,
   scalableSecretsRef,
+  splitScalableConfig,
   writeScalableConfig,
 } from "./scalableVault.js";
 import {
@@ -60,7 +61,8 @@ const SCALABLE_AUDIENCE = "https://de.scalable.capital/api-gateway";
 const SCALABLE_TOKEN_ENDPOINT = `${SCALABLE_ISSUER}/oauth/token`;
 // Revoca del token (RFC 7009).
 const SCALABLE_REVOKE_ENDPOINT = `${SCALABLE_ISSUER}/oauth/revoke`;
-const SCALABLE_USER_AGENT = "scalable-cli/1.3.0";
+/** Versione di scalable-cli a cui sono allineati query, OAuth e regole di selezione dei conti. */
+const SCALABLE_USER_AGENT = "scalable-cli/1.5.1";
 
 const MAX_TX_PAGES = 30;
 const MAX_TX_DETAILS_PER_SYNC = 25;
@@ -182,10 +184,16 @@ async function fetchWithTimeout(
   init: RequestInit,
   timeoutMs = 20000,
 ): Promise<Response> {
-  return fetch(url, {
+  // Mai seguire redirect: un 307/308 inoltrerebbe token e corpo della richiesta a un altro indirizzo
+  const res = await fetch(url, {
     ...init,
+    redirect: "manual",
     signal: AbortSignal.timeout(timeoutMs),
   });
+  if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+    throw new Error(`Scalable HTTP ${res.status}: redirect rifiutato per sicurezza.`);
+  }
+  return res;
 }
 
 function sanitizeErrorForClient(err: unknown, fallback: string): string {
@@ -294,6 +302,50 @@ export function createDpopProof(
   );
 
   return `${signingInput}.${signature}`;
+}
+
+interface ScalableOAuthResult {
+  ok: boolean;
+  status: number;
+  data: Record<string, unknown> & { error?: string; error_description?: string };
+}
+
+/**
+ * POST verso gli endpoint OAuth di Scalable con prova DPoP. Come in scalable-cli ripete la richiesta
+ * una sola volta e solo se il server chiede davvero un nonce: un 400 qualsiasi che riporta anche
+ * l'header DPoP-Nonce (es. authorization_pending, invalid_grant) non va rigiocato.
+ */
+async function postScalableOAuthForm(
+  url: string,
+  form: Record<string, string>,
+  keyPair?: ScalableKeyPair,
+  timeoutMs = 15_000,
+): Promise<ScalableOAuthResult> {
+  const body = new URLSearchParams(form).toString();
+  let nonce: string | undefined;
+  for (let attempt = 0; ; attempt++) {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "User-Agent": SCALABLE_USER_AGENT,
+    };
+    if (keyPair) headers.DPoP = createDpopProof("POST", url, keyPair, nonce);
+    const res = await fetchWithTimeout(url, { method: "POST", headers, body }, timeoutMs);
+    const rawText = await res.text().catch(() => "");
+    const retryNonce = res.headers.get("dpop-nonce")?.trim();
+    const nonceRequested = res.status === 401 || /use_dpop_nonce|invalid_dpop_proof/i.test(rawText);
+    if (attempt === 0 && !res.ok && keyPair && retryNonce && nonceRequested) {
+      nonce = retryNonce;
+      continue;
+    }
+    let data: ScalableOAuthResult["data"] = {};
+    try {
+      const parsed: unknown = JSON.parse(rawText);
+      if (parsed && typeof parsed === "object") data = parsed as ScalableOAuthResult["data"];
+    } catch {
+      // corpo vuoto o non JSON (es. risposta di revoca)
+    }
+    return { ok: res.ok, status: res.status, data };
+  }
 }
 
 function decodeJwtPart(part: string): Record<string, unknown> | null {
@@ -596,21 +648,24 @@ async function acquireRefreshLock(
   attemptedRefreshToken: string,
 ): Promise<RefreshLockResult> {
   const ref = scalableSecretsRef(db, userId);
-  const LOCK_TTL_MS = 15000;
+  // Deve coprire l'intero rinnovo (scambio + nonce + JWKS), altrimenti un'altra istanza riusa lo stesso token
+  const LOCK_TTL_MS = 60_000;
 
   for (let attempt = 0; attempt < 12; attempt++) {
     const outcome = await db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       const raw = snap.data() || {};
       const decrypted = decryptSecretFields(raw, SCALABLE_SECRET_KEYS);
-      const storedRefresh = typeof decrypted.refreshToken === "string" ? decrypted.refreshToken : attemptedRefreshToken;
+      const storedRefresh = typeof decrypted.refreshToken === "string" ? decrypted.refreshToken : "";
+      if (!storedRefresh) {
+        throw new Error("Sessione Scalable non attiva: il conto è stato scollegato.");
+      }
       const storedAccess = typeof decrypted.apiToken === "string" ? decrypted.apiToken : undefined;
       const storedId = typeof decrypted.idToken === "string" ? decrypted.idToken : undefined;
       const storedSession = typeof decrypted.sessionId === "string" ? decrypted.sessionId : undefined;
 
       // Un'altra invocazione ha già ruotato il refresh token e salvato un access token fresco
       if (
-        storedRefresh &&
         storedRefresh !== attemptedRefreshToken &&
         storedAccess &&
         !isTokenExpiredOrExpiringSoon(storedAccess, 120)
@@ -691,7 +746,8 @@ async function acquireRefreshLock(
 
 async function releaseRefreshLock(db: Firestore, userId: string): Promise<void> {
   await scalableSecretsRef(db, userId)
-    .set({ refreshLockUntil: FieldValue.delete() }, { merge: true })
+    // update (non set): dopo uno scollegamento il documento non va ricreato
+    .update({ refreshLockUntil: FieldValue.delete() })
     .catch(() => {});
 }
 
@@ -718,15 +774,41 @@ async function acquireSyncLock(db: Firestore, userId: string): Promise<void> {
 
 async function releaseSyncLock(db: Firestore, userId: string): Promise<void> {
   await scalableSecretsRef(db, userId)
-    .set({ syncLockUntil: FieldValue.delete() }, { merge: true })
+    // update (non set): dopo uno scollegamento il documento non va ricreato
+    .update({ syncLockUntil: FieldValue.delete() })
     .catch(() => {});
+}
+
+/**
+ * Salva i token rinnovati solo se nel frattempo la sessione salvata è ancora quella da cui è partito
+ * il rinnovo. Restituisce false se il conto è stato scollegato o ricollegato: in quel caso non scrive nulla.
+ */
+export async function persistRotatedSession(
+  db: Firestore,
+  userId: string,
+  expectedRefreshTokens: string[],
+  data: Record<string, unknown>,
+): Promise<boolean> {
+  const secretsRef = scalableSecretsRef(db, userId);
+  const publicRef = scalablePublicConfigRef(db, userId);
+  const { publicData, secretData } = splitScalableConfig(data);
+  return db.runTransaction(async (tx) => {
+    const [secretSnap, publicSnap] = await Promise.all([tx.get(secretsRef), tx.get(publicRef)]);
+    const stored = decryptSecretFields(secretSnap.data() || {}, SCALABLE_SECRET_KEYS).refreshToken;
+    if (!publicSnap.exists || typeof stored !== "string" || !expectedRefreshTokens.includes(stored)) {
+      return false;
+    }
+    tx.set(secretsRef, encryptSecretFields(secretData, SCALABLE_SECRET_KEYS), { merge: true });
+    if (Object.keys(publicData).length > 0) tx.update(publicRef, publicData);
+    return true;
+  });
 }
 
 /**
  * Refreshes an expired Scalable Capital access token using DPoP proof, session binding,
  * Firestore concurrency lock, and rotates the refresh token.
  */
-async function refreshScalableToken(
+export async function refreshScalableToken(
   refreshToken: string,
   keyPair: ScalableKeyPair,
   userId?: string,
@@ -759,56 +841,24 @@ async function refreshScalableToken(
     const expectedPersonId = effectiveCurrentToken ? extractPersonIdFromToken(effectiveCurrentToken, effectiveIdToken) : null;
     console.log(`[Scalable Token Refresh] Starting refresh for user ${userId || "unknown"}, hasSessionId: ${!!sessionId}`);
 
-    const formParams = new URLSearchParams({
-      grant_type: "refresh_token",
-      client_id: SCALABLE_CLIENT_ID,
-      refresh_token: effectiveRefreshToken,
-    });
-    if (sessionId) {
-      formParams.set("session_id", sessionId);
-    }
+    const { ok, status, data } = await postScalableOAuthForm(
+      SCALABLE_TOKEN_ENDPOINT,
+      {
+        grant_type: "refresh_token",
+        client_id: SCALABLE_CLIENT_ID,
+        refresh_token: effectiveRefreshToken,
+        ...(sessionId ? { session_id: sessionId } : {}),
+      },
+      keyPair,
+    );
+    const newAccessToken = typeof data.access_token === "string" ? data.access_token : "";
+    const newRefreshToken = typeof data.refresh_token === "string" ? data.refresh_token : "";
+    const newIdToken = typeof data.id_token === "string" ? data.id_token : "";
+    const expiresIn = typeof data.expires_in === "number" ? data.expires_in : undefined;
 
-    let proofNonce: string | undefined;
-    let res: Response | null = null;
-    let data: {
-      access_token?: string;
-      refresh_token?: string;
-      id_token?: string;
-      expires_in?: number;
-      error?: string;
-      error_description?: string;
-    } = {};
-
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const proof = createDpopProof("POST", SCALABLE_TOKEN_ENDPOINT, keyPair, proofNonce);
-      res = await fetchWithTimeout(SCALABLE_TOKEN_ENDPOINT, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          "User-Agent": SCALABLE_USER_AGENT,
-          "DPoP": proof,
-        },
-        body: formParams.toString(),
-      }, 15_000);
-
-      const retryNonce = res.headers.get("dpop-nonce") || res.headers.get("DPoP-Nonce");
-      if (attempt === 0 && (res.status === 400 || res.status === 401) && retryNonce) {
-        console.log("[Scalable Token Refresh] Retrying with server DPoP nonce");
-        proofNonce = retryNonce;
-        continue;
-      }
-
-      try {
-        data = (await res.json()) as typeof data;
-      } catch {
-        data = {};
-      }
-      break;
-    }
-
-    if (!res?.ok || !data.access_token) {
-      const errDesc = data.error_description || data.error || `HTTP ${res?.status || "unknown"}`;
-      console.error(`[Scalable Token Refresh] Failed (HTTP ${res?.status}):`, data.error || "", data.error_description || "");
+    if (!ok || !newAccessToken) {
+      const errDesc = data.error_description || data.error || `HTTP ${status}`;
+      console.error(`[Scalable Token Refresh] Failed (HTTP ${status}):`, data.error || "", data.error_description || "");
       const isInvalidGrant = data.error === "invalid_grant" || errDesc.toLowerCase().includes("invalid_grant");
       const error = new Error(`Token refresh fallito: ${errDesc}`);
       (error as ScalableRefreshError).isInvalidGrant = isInvalidGrant;
@@ -816,43 +866,52 @@ async function refreshScalableToken(
       throw error;
     }
 
-    await verifyScalableAccessToken(data.access_token, expectedPersonId);
-
-    console.log(`[Scalable Token Refresh] Successfully refreshed access token. Expires in: ${data.expires_in || 3600}s`);
-
-    const newSessionId = extractSessionIdFromToken(data.access_token, data.id_token) || sessionId;
-
-    if (userId && db) {
-      const updateData: Record<string, unknown> = {
-        apiToken: data.access_token,
-        status: "connected",
-        errorMessage: FieldValue.delete(),
-        lastTestedAt: new Date().toISOString(),
-      };
-      if (data.refresh_token) {
-        updateData.refreshToken = data.refresh_token;
-      }
-      if (data.id_token) {
-        updateData.idToken = data.id_token;
-      }
-      if (newSessionId) {
-        updateData.sessionId = newSessionId;
-      }
-      if (data.expires_in) {
-        updateData.tokenExpiresAt = new Date(Date.now() + data.expires_in * 1000).toISOString();
-      }
+    const persist = async (update: Record<string, unknown>) => {
+      if (!userId || !db) return;
+      let saved: boolean;
       try {
-        await writeScalableConfig(db, userId, updateData, "update");
-        console.log("[Scalable Token Refresh] Saved new tokens & restored status='connected' in Firestore.");
+        saved = await persistRotatedSession(
+          db,
+          userId,
+          [effectiveRefreshToken, newRefreshToken].filter(Boolean),
+          update,
+        );
       } catch (dbErr) {
         console.error("[Scalable Token Refresh] Warning: failed to persist tokens to Firestore:", dbErr);
+        return;
       }
-    }
+      if (!saved) {
+        // Conto scollegato durante il rinnovo: i token appena emessi non devono sopravvivere
+        await revokeScalableCredentials(newRefreshToken, newAccessToken, keyPair);
+        throw new Error("Sessione Scalable non attiva: il conto è stato scollegato durante il rinnovo.");
+      }
+    };
+
+    // Il vecchio refresh token è già consumato: quello nuovo va salvato prima della verifica, così un
+    // JWKS momentaneamente irraggiungibile non costringe a rifare il login. L'access token resta escluso
+    // finché non è verificato.
+    if (newRefreshToken) await persist({ refreshToken: newRefreshToken });
+
+    await verifyScalableAccessToken(newAccessToken, expectedPersonId);
+
+    console.log(`[Scalable Token Refresh] Successfully refreshed access token. Expires in: ${expiresIn || 3600}s`);
+
+    const newSessionId = extractSessionIdFromToken(newAccessToken, newIdToken) || sessionId;
+
+    await persist({
+      apiToken: newAccessToken,
+      status: "connected",
+      errorMessage: FieldValue.delete(),
+      lastTestedAt: new Date().toISOString(),
+      ...(newIdToken ? { idToken: newIdToken } : {}),
+      ...(newSessionId ? { sessionId: newSessionId } : {}),
+      ...(expiresIn ? { tokenExpiresAt: new Date(Date.now() + expiresIn * 1000).toISOString() } : {}),
+    });
 
     return {
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token || effectiveRefreshToken,
-      idToken: data.id_token || effectiveIdToken,
+      accessToken: newAccessToken,
+      refreshToken: newRefreshToken || effectiveRefreshToken,
+      idToken: newIdToken || effectiveIdToken,
       sessionId: newSessionId || undefined,
     };
   } finally {
@@ -1006,7 +1065,8 @@ async function executeScalableGraphQL(
   }
 
   if (!res.ok) {
-    throw new Error(`Scalable GraphQL HTTP ${res.status}: ${rawText || res.statusText}`);
+    // Il corpo può contenere dati del conto o credenziali: non finisce in errori e log
+    throw new Error(`Scalable GraphQL HTTP ${res.status}`);
   }
 
   if (json?.errors && json.errors.length > 0 && !json.data) {
@@ -1053,7 +1113,7 @@ async function start2faOnLogin(
 ): Promise<string | null> {
   const result = await executeScalableGraphQL(
     START_2FA_ON_LOGIN_MUTATION,
-    { input: { userId: personId, deviceName: "CLI", deviceType: "CLI" } },
+    { input: { userId: personId, deviceName: "CLI", deviceType: "Linux" } },
     "Start2faOnLogin",
     keyPair,
     accessToken,
@@ -1075,6 +1135,18 @@ async function validate2faOnLogin(
     accessToken,
   );
   return result.data?.validate2faOnLogin?.status || null;
+}
+
+/**
+ * Tiene solo i portafogli personali, come scalable-cli: una configurazione assente o sconosciuta
+ * (es. conto cointestato) non va mai trattata come personale.
+ */
+export function personalIds(items: Array<{ id?: string; configuration?: string }> | undefined): string[] {
+  const ids = (items || [])
+    .filter((item) => item.configuration === "SINGLE")
+    .map((item) => (item.id || "").trim())
+    .filter(Boolean);
+  return Array.from(new Set(ids));
 }
 
 /**
@@ -1148,13 +1220,13 @@ async function resolveScalableIds(
   currentSessionId = result.currentSessionId;
 
   const accountId = result.data?.account?.id || personId;
-  const availablePortfolioIds = (result.data?.account?.brokerPortfolios || [])
-    .map((p) => p.id)
-    .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+  const availablePortfolioIds = personalIds(result.data?.account?.brokerPortfolios);
+  if (availablePortfolioIds.length === 0) {
+    throw new HttpsError("failed-precondition", "Nessun portafoglio personale Scalable disponibile per questo conto.");
+  }
   const chosenPortfolioId =
     (preferredPortfolioId && availablePortfolioIds.includes(preferredPortfolioId) ? preferredPortfolioId : undefined) ||
-    availablePortfolioIds[0] ||
-    accountId;
+    availablePortfolioIds[0];
 
   return {
     accountId,
@@ -1528,11 +1600,23 @@ export interface FixedTermAccountSummary {
   endDate?: string;
 }
 
+/** Parti della sincronizzazione che possono fallire da sole: in quel caso restano validi i dati precedenti. */
+export type ScalableSyncSection =
+  | "limits"
+  | "transactions"
+  | "cashEvents"
+  | "savingsPlans"
+  | "priceAlerts"
+  | "overnight"
+  | "fixedTerm"
+  | "watchlist"
+  | "portfolioGroups";
+
 /**
  * Fetches holdings, limits, transactions (paginated + crypto + cash + details),
  * savings plans, price alerts, watchlist, portfolio groups, and overnight/fixed-term savings via Scalable GraphQL.
  */
-async function fetchScalablePortfolioViaGraphQL(
+export async function fetchScalablePortfolioViaGraphQL(
   keyPair: ScalableKeyPair,
   accessToken: string,
   refreshToken?: string,
@@ -1548,7 +1632,8 @@ async function fetchScalablePortfolioViaGraphQL(
   priceAlerts: ScalablePriceAlertPayload[];
   watchlist: ScalableWatchlistItemPayload[];
   portfolioGroups: ScalablePortfolioGroupPayload[];
-  taxReport: ScalableTaxReportPayload;
+  taxReport: ScalableTaxReportPayload | null;
+  failedSections: ScalableSyncSection[];
   portfolioSeries?: NonNullable<NonNullable<ScalableGraphQLResponseData["account"]>["brokerPortfolio"]>["timeseries"];
   cryptoIsins?: string[];
   cashBalance: number;
@@ -1612,6 +1697,7 @@ async function fetchScalablePortfolioViaGraphQL(
 
   const quoteSource = (db && userId) ? await readUserScalableQuoteSource(db, userId) : "CONSOLIDATED";
 
+  const failedSections = new Set<ScalableSyncSection>();
   let cashBalance = 0;
   let buyingPowerSummary: {
     cashAvailableToInvest?: number;
@@ -1620,8 +1706,8 @@ async function fetchScalablePortfolioViaGraphQL(
     estimatedTaxes?: number;
     loaned?: number;
   } | undefined;
-  let rawHoldings: NonNullable<NonNullable<NonNullable<ScalableGraphQLResponseData["account"]>["brokerPortfolio"]>["inventory"]>["items"] = [];
-  let rawCryptoCoins: NonNullable<NonNullable<NonNullable<NonNullable<ScalableGraphQLResponseData["account"]>["brokerPortfolio"]>["crypto"]>["coins"]> = [];
+  let rawHoldings: NonNullable<NonNullable<NonNullable<ScalableGraphQLResponseData["account"]>["brokerPortfolio"]>["inventory"]>["items"];
+  let rawCryptoCoins: NonNullable<NonNullable<NonNullable<NonNullable<ScalableGraphQLResponseData["account"]>["brokerPortfolio"]>["crypto"]>["coins"]>;
   const transactions: ScalableTransactionPayload[] = [];
   const cashEvents: ScalableCashEventPayload[] = [];
   let savingsPlans: ScalableSavingsPlanPayload[] = [];
@@ -1648,6 +1734,8 @@ async function fetchScalablePortfolioViaGraphQL(
     const bp = res.data?.account?.brokerPortfolio?.payments?.buyingPower;
     if (bp?.cashBalance !== undefined && bp?.cashBalance !== null) {
       cashBalance = Number(bp.cashBalance);
+    } else {
+      failedSections.add("limits");
     }
     if (bp) {
       buyingPowerSummary = {
@@ -1660,10 +1748,12 @@ async function fetchScalablePortfolioViaGraphQL(
     }
   } catch (err) {
     console.warn("Scalable Limits query warning:", err);
+    failedSections.add("limits");
   }
 
-  // 2. Fetch Holdings (securities + crypto coins)
-  try {
+  // 2. Fetch Holdings (securities + crypto coins): senza posizioni la sincronizzazione si ferma,
+  // perché i movimenti importati avrebbero nomi e simboli sbagliati
+  {
     const res = await executeScalableGraphQL(
       BROKER_HOLDINGS_QUERY,
       { accountId, portfolioId, includeYearToDate: false, quoteSource },
@@ -1680,11 +1770,13 @@ async function fetchScalablePortfolioViaGraphQL(
     currentRefresh = res.currentRefreshToken;
     currentIdToken = res.currentIdToken;
     currentSessionId = res.currentSessionId;
-    rawHoldings = res.data?.account?.brokerPortfolio?.inventory?.items || [];
+    const holdingsPortfolio = res.data?.account?.brokerPortfolio;
+    if (!Array.isArray(holdingsPortfolio?.inventory?.items)) {
+      throw new Error("Scalable GraphQL: posizioni assenti nella risposta.");
+    }
+    rawHoldings = holdingsPortfolio.inventory.items;
     rawCryptoCoins = res.data?.account?.brokerPortfolio?.crypto?.coins || [];
     console.log(`[Scalable Holdings] Fetched ${rawHoldings.length} securities, ${rawCryptoCoins.length} crypto`);
-  } catch (err) {
-    console.warn("Scalable Holdings query warning:", err);
   }
 
   // Lookup map of ISIN -> Holding info + Crypto Ticker -> Backing ETP ISIN
@@ -1732,6 +1824,7 @@ async function fetchScalablePortfolioViaGraphQL(
           portfolioId,
           brokerInput: { pageSize: 100, cursor: fetchBroker ? brokerCursor : null },
           cryptoInput: { pageSize: 100, cursor: fetchCrypto ? cryptoCursor : null },
+          includeSecurities: fetchBroker,
           includeCrypto: fetchCrypto,
         },
         "BrokerTransactions",
@@ -1750,7 +1843,10 @@ async function fetchScalablePortfolioViaGraphQL(
 
       if (fetchBroker) {
         const more = res.data?.account?.brokerPortfolio?.moreTransactions;
-        const rawTxs = more?.transactions || [];
+        if (!Array.isArray(more?.transactions)) {
+          throw new Error("Scalable GraphQL: movimenti assenti nella risposta.");
+        }
+        const rawTxs = more.transactions;
         for (const tx of rawTxs) {
           if (tx.isCancellation) continue;
           if (tx.status && NON_EXECUTED_TX_STATUS.test(String(tx.status))) continue;
@@ -1838,7 +1934,7 @@ async function fetchScalablePortfolioViaGraphQL(
             }
           }
         }
-        const nextCursor = more?.cursor || null;
+        const nextCursor = more.cursor || null;
         if (!nextCursor || nextCursor === brokerCursor || rawTxs.length === 0) {
           fetchBroker = false;
         } else {
@@ -1887,6 +1983,8 @@ async function fetchScalablePortfolioViaGraphQL(
     }
   } catch (err) {
     console.warn("Scalable Transactions query warning:", err);
+    failedSections.add("transactions");
+    failedSections.add("cashEvents");
   }
 
   // Arricchimento fee, tasse e averagePrice reale via BrokerTransactionDetails sui movimenti recenti
@@ -1986,6 +2084,10 @@ async function fetchScalablePortfolioViaGraphQL(
     instrumentType: string | null;
   }> = [];
 
+  // Acquisti sintetici solo se Scalable conferma che non ci sono movimenti: dopo un errore di rete
+  // duplicherebbero le posizioni già importate
+  const synthesizeFromHoldings = transactions.length === 0 && !failedSections.has("transactions");
+
   for (const item of rawHoldings) {
     const qty = Number(item.inventory?.position?.filled || 0);
     const fifo = Number(item.inventory?.position?.fifoPrice || 0);
@@ -2039,7 +2141,7 @@ async function fetchScalablePortfolioViaGraphQL(
         instrumentType: item.type ? String(item.type) : null,
       });
 
-      if (transactions.length === 0 && qty > 0) {
+      if (synthesizeFromHoldings && qty > 0) {
         transactions.push({
           id: `holding_${item.isin}`,
           symbol: item.isin,
@@ -2074,9 +2176,11 @@ async function fetchScalablePortfolioViaGraphQL(
     currentRefresh = res.currentRefreshToken;
     currentIdToken = res.currentIdToken;
     currentSessionId = res.currentSessionId;
-    savingsPlans = parseSavingsPlansFromBrokerData(res.data?.account?.brokerPortfolio);
+    if (!res.data?.account?.brokerPortfolio) throw new Error("Scalable GraphQL: piani assenti nella risposta.");
+    savingsPlans = parseSavingsPlansFromBrokerData(res.data.account.brokerPortfolio);
   } catch (err) {
     console.warn("Scalable Savings Plans query warning:", err);
+    failedSections.add("savingsPlans");
   }
 
   // 5. Fetch Price Alerts (securities + crypto)
@@ -2111,9 +2215,11 @@ async function fetchScalablePortfolioViaGraphQL(
     currentRefresh = secRes.currentRefreshToken;
     currentIdToken = secRes.currentIdToken;
     currentSessionId = secRes.currentSessionId;
+    if (!secRes.data?.account?.brokerPortfolio) throw new Error("Scalable GraphQL: avvisi assenti nella risposta.");
     priceAlerts = parsePriceAlertsFromBrokerData(secRes.data, cryptoRes?.data);
   } catch (err) {
     console.warn("Scalable Price Alerts query warning:", err);
+    failedSections.add("priceAlerts");
   }
 
   // 6. Fetch Overnight Savings (tasso di interesse reale e giacenza), movimenti Overnight & Fixed-Term
@@ -2145,8 +2251,13 @@ async function fetchScalablePortfolioViaGraphQL(
     if (ovDisc.currentRefreshToken) currentRefresh = ovDisc.currentRefreshToken;
     if (ovDisc.currentIdToken) currentIdToken = ovDisc.currentIdToken;
     if (ovDisc.currentSessionId) currentSessionId = ovDisc.currentSessionId;
-    const activeAccounts = (ovDisc.data?.account?.savingsAccounts || []).filter(
-      (a) => a.id && String(a.state || "").toUpperCase() === "ACTIVE",
+    if (!ovDisc.data?.account) throw new Error("Scalable GraphQL: conti Overnight assenti nella risposta.");
+    const activeAccounts = (ovDisc.data.account.savingsAccounts || []).filter(
+      (a) =>
+        a.id &&
+        a.__typename === "OvernightSavingsAccount" &&
+        a.configuration === "SINGLE" &&
+        String(a.state || "").toUpperCase() === "ACTIVE",
     );
     if (activeAccounts.length > 0) {
       let totalOv = 0;
@@ -2176,7 +2287,8 @@ async function fetchScalablePortfolioViaGraphQL(
         if (sumRes.currentIdToken) currentIdToken = sumRes.currentIdToken;
         if (sumRes.currentSessionId) currentSessionId = sumRes.currentSessionId;
         const sa = sumRes.data?.account?.savingsAccount;
-        if (sa) {
+        if (!sa) throw new Error("Scalable GraphQL: saldo Overnight assente nella risposta.");
+        {
           totalOv += Number(sa.totalAmount || 0);
           accruedOv += Number(sa.interests?.currentAccruedAmount || 0);
           estNextPayoutOv += Number(sa.interests?.estimatedNextPayoutAmount || 0);
@@ -2208,7 +2320,9 @@ async function fetchScalablePortfolioViaGraphQL(
           currentIdToken,
           currentSessionId,
         ).catch(() => null);
-        if (ovTxRes) {
+        if (!ovTxRes) {
+          failedSections.add("cashEvents");
+        } else {
           currentToken = ovTxRes.currentAccessToken;
           if (ovTxRes.currentRefreshToken) currentRefresh = ovTxRes.currentRefreshToken;
           if (ovTxRes.currentIdToken) currentIdToken = ovTxRes.currentIdToken;
@@ -2246,6 +2360,8 @@ async function fetchScalablePortfolioViaGraphQL(
     }
   } catch (ovErr) {
     console.warn("Scalable Overnight query warning:", ovErr);
+    failedSections.add("overnight");
+    failedSections.add("cashEvents");
   }
 
   try {
@@ -2265,7 +2381,9 @@ async function fetchScalablePortfolioViaGraphQL(
     if (ftRes.currentRefreshToken) currentRefresh = ftRes.currentRefreshToken;
     if (ftRes.currentIdToken) currentIdToken = ftRes.currentIdToken;
     if (ftRes.currentSessionId) currentSessionId = ftRes.currentSessionId;
-    const activeFt = (ftRes.data?.account?.fixedTermSavingsAccounts || []).filter((f) =>
+    if (!ftRes.data?.account) throw new Error("Scalable GraphQL: depositi vincolati assenti nella risposta.");
+    const activeFt = (ftRes.data.account.fixedTermSavingsAccounts || []).filter((f) =>
+      f.configuration === "SINGLE" &&
       ["ACTIVE", "PENDING", "CANCELLATION_REQUESTED"].includes(String(f.state || "").toUpperCase()),
     );
     if (activeFt.length > 0) {
@@ -2323,6 +2441,7 @@ async function fetchScalablePortfolioViaGraphQL(
     }
   } catch (ftErr) {
     console.warn("Scalable FixedTerm query warning:", ftErr);
+    failedSections.add("fixedTerm");
   }
 
   // 6b. Fetch Watchlist, Native Portfolio Groups & Official Portfolio Performance Series
@@ -2373,15 +2492,17 @@ async function fetchScalablePortfolioViaGraphQL(
       if (wlRes.currentRefreshToken) currentRefresh = wlRes.currentRefreshToken;
       if (wlRes.currentIdToken) currentIdToken = wlRes.currentIdToken;
       if (wlRes.currentSessionId) currentSessionId = wlRes.currentSessionId;
-      if (wlRes.data) watchlist = parseWatchlistFromBrokerData(wlRes.data);
     }
+    if (wlRes?.data?.account?.brokerPortfolio) watchlist = parseWatchlistFromBrokerData(wlRes.data);
+    else failedSections.add("watchlist");
     if (pgRes) {
       currentToken = pgRes.currentAccessToken;
       if (pgRes.currentRefreshToken) currentRefresh = pgRes.currentRefreshToken;
       if (pgRes.currentIdToken) currentIdToken = pgRes.currentIdToken;
       if (pgRes.currentSessionId) currentSessionId = pgRes.currentSessionId;
-      if (pgRes.data) portfolioGroups = parsePortfolioGroupsFromBrokerData(pgRes.data);
     }
+    if (pgRes?.data?.account?.brokerPortfolio) portfolioGroups = parsePortfolioGroupsFromBrokerData(pgRes.data);
+    else failedSections.add("portfolioGroups");
     if (pcRes) {
       currentToken = pcRes.currentAccessToken;
       if (pcRes.currentRefreshToken) currentRefresh = pcRes.currentRefreshToken;
@@ -2395,10 +2516,12 @@ async function fetchScalablePortfolioViaGraphQL(
     }
   } catch (extraErr) {
     console.warn("Scalable Watchlist/Groups query warning:", extraErr);
+    failedSections.add("watchlist");
+    failedSections.add("portfolioGroups");
   }
 
-  // 7. Calculate Tax Report
-  const taxReport = calculateTaxReportFromTransactions(transactions);
+  // 7. Calculate Tax Report (con movimenti incompleti le minusvalenze sarebbero sbagliate)
+  const taxReport = failedSections.has("transactions") ? null : calculateTaxReportFromTransactions(transactions);
   const cryptoIsins = Array.from(
     new Set(
       rawCryptoCoins
@@ -2415,6 +2538,7 @@ async function fetchScalablePortfolioViaGraphQL(
     watchlist,
     portfolioGroups,
     taxReport,
+    failedSections: Array.from(failedSections),
     portfolioSeries,
     cryptoIsins,
     cashBalance,
@@ -3051,6 +3175,7 @@ async function createMcpClient(serverUrl: string, apiToken: string): Promise<Cli
 export const testScalableMcp = onCall(async (request: CallableRequest<TestConnectionData>) => {
   const userId = assertAuthorizedRequest(request, "Devi essere autenticato per testare la connessione.");
   const db = getFirestore();
+  await enforceRateLimit(db, userId, "testScalableMcp", { windowMs: 60_000, maxInWindow: 10 });
 
   const { serverUrl, apiToken } = request.data || {};
   const cleanToken = (apiToken || "").trim();
@@ -3513,6 +3638,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
   if (isDemo && !isEmulatorEnv()) {
     throw new HttpsError("failed-precondition", "La modalità demo è disponibile solo in sviluppo.");
   }
+  const isDpop = Boolean(!isDemo && config.dpopPrivateKey && config.dpopPublicKeyJwk);
 
   await enforceRateLimit(db, userId, "syncScalablePortfolio", { minIntervalMs: 3000 });
   await acquireSyncLock(db, userId);
@@ -3529,6 +3655,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     let fetchedTaxReport: ScalableTaxReportPayload | null = null;
     let fetchedPortfolioSeries: NonNullable<NonNullable<ScalableGraphQLResponseData["account"]>["brokerPortfolio"]>["timeseries"] = [];
     let fetchedCryptoIsins: string[] = [];
+    let failedSections = new Set<ScalableSyncSection>();
 
     let cashBalance = 0;
     let resolvedPortfolioId: string | undefined;
@@ -3599,6 +3726,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
         fetchedTaxReport = graphResult.taxReport;
         fetchedPortfolioSeries = graphResult.portfolioSeries || [];
         fetchedCryptoIsins = graphResult.cryptoIsins || [];
+        failedSections = new Set(graphResult.failedSections);
         cashBalance = graphResult.cashBalance;
         resolvedPortfolioId = graphResult.portfolioId;
         availablePortfolioIds = graphResult.availablePortfolioIds;
@@ -4171,7 +4299,11 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     }
   }
 
-  if (fetchedWatchlist.length > 0 || (config.dpopPrivateKey && !isDemo)) {
+  // Con DPoP un elenco vuoto è un dato reale e va salvato; una sezione fallita lascia i dati precedenti
+  const shouldSave = (section: ScalableSyncSection, count: number) =>
+    isDpop ? !failedSections.has(section) : count > 0;
+
+  if (shouldSave("watchlist", fetchedWatchlist.length)) {
     const wlDocRef = db.doc(`portfolios/${userId}/settings/scalable_watchlist`);
     await batch.set(
       wlDocRef,
@@ -4183,7 +4315,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     );
   }
 
-  if (fetchedPortfolioGroups.length > 0 || (config.dpopPrivateKey && !isDemo)) {
+  if (shouldSave("portfolioGroups", fetchedPortfolioGroups.length)) {
     const pgDocRef = db.doc(`portfolios/${userId}/settings/scalable_portfolio_groups`);
     await batch.set(
       pgDocRef,
@@ -4208,7 +4340,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     );
   }
 
-  if (fetchedSavingsPlans.length > 0) {
+  if (shouldSave("savingsPlans", fetchedSavingsPlans.length)) {
     const spDocRef = db.doc(`portfolios/${userId}/settings/scalable_savings_plans`);
     const totalMonthlyAmount = fetchedSavingsPlans
       .filter((p) => p.status === "ACTIVE")
@@ -4225,7 +4357,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     );
   }
 
-  if (fetchedPriceAlerts.length > 0) {
+  if (shouldSave("priceAlerts", fetchedPriceAlerts.length)) {
     const alertsDocRef = db.doc(`portfolios/${userId}/settings/scalable_price_alerts`);
     await batch.set(
       alertsDocRef,
@@ -4237,7 +4369,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     );
   }
 
-  if (fetchedCashEvents.length > 0) {
+  if (fetchedCashEvents.length > 0 && !failedSections.has("cashEvents")) {
     const round2 = (n: number) => Math.round(n * 100) / 100;
     const sumByType = (matcher: RegExp) =>
       round2(
@@ -4266,16 +4398,26 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     await batch.set(taxDocRef, fetchedTaxReport, { merge: true });
   }
 
-  const totalCashBalance = Math.round((cashBalance + (overnightInfo?.balance || 0)) * 100) / 100;
+  // Se una parte della liquidità non è arrivata si usa l'ultimo valore noto, mai zero
+  const previousNumber = (value: unknown): number | undefined => (typeof value === "number" ? value : undefined);
+  const brokerCash = failedSections.has("limits") ? previousNumber(config.brokerCashBalance) : cashBalance;
+  const overnightCash = failedSections.has("overnight") ?
+    previousNumber(config.overnightBalance) ?? 0 :
+    overnightInfo?.balance ?? 0;
+  const totalCashBalance = brokerCash === undefined ?
+    undefined :
+    Math.round((brokerCash + overnightCash) * 100) / 100;
   const configUpdates: Record<string, unknown> = {
     status: "connected",
     lastSyncedAt: nowSyncIso,
-    syncedTransactionsCount: fetchedTransactions.length,
-    cashBalance: totalCashBalance,
-    brokerCashBalance: cashBalance,
-    priceAlertsCount: fetchedPriceAlerts.length,
     errorMessage: FieldValue.delete(),
   };
+  if (!failedSections.has("transactions")) configUpdates.syncedTransactionsCount = fetchedTransactions.length;
+  if (!failedSections.has("priceAlerts")) configUpdates.priceAlertsCount = fetchedPriceAlerts.length;
+  if (totalCashBalance !== undefined) {
+    configUpdates.cashBalance = totalCashBalance;
+    configUpdates.brokerCashBalance = brokerCash;
+  }
   if (resolvedPortfolioId) configUpdates.selectedPortfolioId = resolvedPortfolioId;
   if (availablePortfolioIds && availablePortfolioIds.length > 0) {
     configUpdates.availablePortfolioIds = availablePortfolioIds;
@@ -4307,17 +4449,28 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     if (overnightInfo.interestBearingAmount !== undefined) {
       configUpdates.overnightInterestBearingAmount = overnightInfo.interestBearingAmount;
     }
+  } else if (isDpop && !failedSections.has("overnight")) {
+    configUpdates.overnightBalance = FieldValue.delete();
   }
   if (fixedTermBalance !== undefined) {
     configUpdates.fixedTermBalance = fixedTermBalance;
+  } else if (isDpop && !failedSections.has("fixedTerm")) {
+    configUpdates.fixedTermBalance = FieldValue.delete();
   }
   if (fixedTermAccounts && fixedTermAccounts.length > 0) {
     configUpdates.fixedTermAccounts = fixedTermAccounts;
-  } else if (fixedTermBalance === undefined && !isDemo) {
+  } else if (fixedTermBalance === undefined && !isDemo && !failedSections.has("fixedTerm")) {
     configUpdates.fixedTermAccounts = FieldValue.delete();
   }
   if (fetchedTaxReport) {
     configUpdates.taxLossesTotal = fetchedTaxReport.totalActiveLosses;
+  }
+  if (isDpop) {
+    // Lo scollegamento può arrivare a metà sincronizzazione: non va annullato riscrivendo "connected"
+    const secretSnap = await scalableSecretsRef(db, userId).get();
+    if (!secretSnap.data()?.apiToken) {
+      throw new HttpsError("aborted", "Conto scollegato durante la sincronizzazione.");
+    }
   }
   await batch.update(configDocRef, configUpdates);
 
@@ -4333,6 +4486,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
     priceAlertsCount: fetchedPriceAlerts.length,
     cashBalance: totalCashBalance,
     taxLossesTotal: fetchedTaxReport ? fetchedTaxReport.totalActiveLosses : 0,
+    incompleteSections: Array.from(failedSections),
     syncedAt: nowSyncIso,
   };
   } finally {
@@ -4346,6 +4500,7 @@ export const syncScalablePortfolio = onCall(async (request: CallableRequest<Sync
 export const getScalableSavingsPlans = onCall(async (request: CallableRequest<ForceRefreshData>) => {
   const userId = assertAuthorizedRequest(request, "Devi essere autenticato.");
   const db = getFirestore();
+  await enforceRateLimit(db, userId, "getScalableSavingsPlans", { windowMs: 60_000, maxInWindow: 30 });
 
   const configSnap = await readScalableConfig(db, userId);
   if (!configSnap.exists) {
@@ -4467,6 +4622,7 @@ export const getScalableSavingsPlans = onCall(async (request: CallableRequest<Fo
 export const getScalablePriceAlerts = onCall(async (request: CallableRequest<ForceRefreshData>) => {
   const userId = assertAuthorizedRequest(request, "Devi essere autenticato.");
   const db = getFirestore();
+  await enforceRateLimit(db, userId, "getScalablePriceAlerts", { windowMs: 60_000, maxInWindow: 30 });
 
   const configSnap = await readScalableConfig(db, userId);
   if (!configSnap.exists) {
@@ -4768,43 +4924,16 @@ export const startScalableDeviceAuth = onCall(async (request: CallableRequest<Re
   };
 
   const deviceUrl = `${SCALABLE_ISSUER}/oauth/device/code`;
-  let proof = createDpopProof("POST", deviceUrl, keyPair);
-
-  let deviceRes = await fetchWithTimeout(deviceUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      "User-Agent": SCALABLE_USER_AGENT,
-      "DPoP": proof,
-    },
-    body: new URLSearchParams({
+  const deviceRes = await postScalableOAuthForm(
+    deviceUrl,
+    {
       client_id: SCALABLE_CLIENT_ID,
       audience: SCALABLE_AUDIENCE,
       scope: "offline_access openid email",
-    }).toString(),
-  }, 15_000);
-
-  if (deviceRes.status === 400 || deviceRes.status === 401) {
-    const nonce = deviceRes.headers.get("dpop-nonce") || deviceRes.headers.get("DPoP-Nonce");
-    if (nonce) {
-      proof = createDpopProof("POST", deviceUrl, keyPair, nonce);
-      deviceRes = await fetchWithTimeout(deviceUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          "User-Agent": SCALABLE_USER_AGENT,
-          "DPoP": proof,
-        },
-        body: new URLSearchParams({
-          client_id: SCALABLE_CLIENT_ID,
-          audience: SCALABLE_AUDIENCE,
-          scope: "offline_access openid email",
-        }).toString(),
-      }, 15_000);
-    }
-  }
-
-  const deviceData = (await deviceRes.json().catch(() => ({}))) as {
+    },
+    keyPair,
+  );
+  const deviceData = deviceRes.data as {
     device_code?: string;
     user_code?: string;
     verification_uri?: string;
@@ -4870,6 +4999,7 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
     dpopPrivateKey: string;
     dpopPublicKeyJwk: { kty: string; crv: string; x: string; y: string };
     expiresAt: string;
+    createdAt?: string;
     mfaSessionId?: string;
     accessToken?: string;
     refreshToken?: string;
@@ -4878,14 +5008,25 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
     personId?: string;
   };
 
-  if (new Date(pending.expiresAt) < new Date()) {
-    await pendingDocRef.delete();
-    return { status: "expired", message: "Codice sessione scaduto. Riprova." };
-  }
-
   const keyPair = {
     privateKey: pending.dpopPrivateKey,
     publicJwk: pending.dpopPublicKeyJwk,
+  };
+
+  if (new Date(pending.expiresAt) < new Date()) {
+    await pendingDocRef.delete();
+    await revokeScalableCredentials(pending.refreshToken, pending.accessToken, keyPair);
+    return { status: "expired", message: "Codice sessione scaduto. Riprova." };
+  }
+
+  // "Annulla" (o un nuovo collegamento) può arrivare mentre questa richiesta è in volo
+  const isStillPending = async () => {
+    const snap = await pendingDocRef.get();
+    return snap.exists && snap.data()?.createdAt === pending.createdAt;
+  };
+  const abandonLogin = async (accessToken?: string | null, refreshToken?: string | null) => {
+    await revokeScalableCredentials(refreshToken, accessToken, keyPair);
+    return { status: "not_found", message: "Collegamento annullato." };
   };
 
   const persistCompletedLogin = async (
@@ -4894,6 +5035,7 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
     idToken: string | undefined | null,
     expiresIn: number | undefined,
   ) => {
+    if (!(await isStillPending())) return abandonLogin(accessToken, refreshToken);
     const expiresAt = expiresIn ?
       new Date(Date.now() + expiresIn * 1000).toISOString() :
       undefined;
@@ -4956,6 +5098,7 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
       }
 
       await pendingDocRef.delete();
+      await revokeScalableCredentials(pending.refreshToken, pending.accessToken, keyPair);
       return {
         status: "denied",
         message: mfaStatus === "DENY" ?
@@ -4999,43 +5142,16 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
   }
 
   // Phase 1: Browser OAuth Device Code polling
-  let proof = createDpopProof("POST", SCALABLE_TOKEN_ENDPOINT, keyPair);
-
-  let tokenRes = await fetchWithTimeout(SCALABLE_TOKEN_ENDPOINT, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      "User-Agent": SCALABLE_USER_AGENT,
-      "DPoP": proof,
-    },
-    body: new URLSearchParams({
+  const tokenRes = await postScalableOAuthForm(
+    SCALABLE_TOKEN_ENDPOINT,
+    {
       grant_type: "urn:ietf:params:oauth:grant-type:device_code",
       device_code: pending.deviceCode,
       client_id: SCALABLE_CLIENT_ID,
-    }).toString(),
-  }, 15_000);
-
-  if (tokenRes.status === 400 || tokenRes.status === 401) {
-    const nonce = tokenRes.headers.get("dpop-nonce") || tokenRes.headers.get("DPoP-Nonce");
-    if (nonce) {
-      proof = createDpopProof("POST", SCALABLE_TOKEN_ENDPOINT, keyPair, nonce);
-      tokenRes = await fetchWithTimeout(SCALABLE_TOKEN_ENDPOINT, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          "User-Agent": SCALABLE_USER_AGENT,
-          "DPoP": proof,
-        },
-        body: new URLSearchParams({
-          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-          device_code: pending.deviceCode,
-          client_id: SCALABLE_CLIENT_ID,
-        }).toString(),
-      }, 15_000);
-    }
-  }
-
-  const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+    },
+    keyPair,
+  );
+  const tokenData = tokenRes.data as {
     access_token?: string;
     refresh_token?: string;
     id_token?: string;
@@ -5055,6 +5171,8 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
       });
       throw new HttpsError("internal", "Impossibile estrarre l'identificativo account dai token Scalable.");
     }
+
+    if (!(await isStillPending())) return abandonLogin(tokenData.access_token, tokenData.refresh_token);
 
     // Salva subito i token nello stato pending (il device_code è monouso): se il check 2FA
     // fallisce in modo transitorio, il poll successivo entra nella Phase 1.5 senza scartare il token.
@@ -5125,7 +5243,21 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
 export const cancelScalableDeviceAuth = onCall(async (request: CallableRequest<Record<string, never>>) => {
   const userId = assertAuthorizedRequest(request, "Devi essere autenticato.");
   const db = getFirestore();
-  await scalablePendingAuthRef(db, userId).delete().catch(() => {});
+  const pendingRef = scalablePendingAuthRef(db, userId);
+  const snap = await pendingRef.get();
+  await pendingRef.delete();
+  // Se il codice era già stato confermato (es. attesa 2FA) i token esistono: vanno revocati
+  try {
+    const pending = decryptSecretFields(snap.data() || {}, PENDING_AUTH_SECRET_KEYS);
+    if (pending.accessToken && pending.dpopPrivateKey && pending.dpopPublicKeyJwk) {
+      await revokeScalableCredentials(pending.refreshToken, pending.accessToken, {
+        privateKey: pending.dpopPrivateKey as string,
+        publicJwk: pending.dpopPublicKeyJwk as ScalableKeyPair["publicJwk"],
+      });
+    }
+  } catch (err) {
+    console.warn("[cancelScalableDeviceAuth] Revoca non riuscita:", err instanceof Error ? err.message : "errore");
+  }
   return { success: true };
 });
 
@@ -5191,27 +5323,13 @@ export const refreshScalableSession = onCall(
  * Prova a revocare il refresh token presso Scalable (RFC 7009).
  */
 async function revokeScalableToken(token: string, keyPair?: ScalableKeyPair): Promise<boolean> {
-  const body = new URLSearchParams({
-    token,
-    token_type_hint: "refresh_token",
-    client_id: SCALABLE_CLIENT_ID,
-  }).toString();
-  let nonce: string | undefined;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/x-www-form-urlencoded",
-      "User-Agent": SCALABLE_USER_AGENT,
-    };
-    if (keyPair) headers.DPoP = createDpopProof("POST", SCALABLE_REVOKE_ENDPOINT, keyPair, nonce);
-    const res = await fetchWithTimeout(SCALABLE_REVOKE_ENDPOINT, { method: "POST", headers, body }, 10_000);
-    const retryNonce = res.headers.get("dpop-nonce") || res.headers.get("DPoP-Nonce");
-    if (attempt === 0 && retryNonce && (res.status === 400 || res.status === 401)) {
-      nonce = retryNonce;
-      continue;
-    }
-    return res.ok;
-  }
-  return false;
+  const res = await postScalableOAuthForm(
+    SCALABLE_REVOKE_ENDPOINT,
+    { token, token_type_hint: "refresh_token", client_id: SCALABLE_CLIENT_ID },
+    keyPair,
+    10_000,
+  );
+  return res.ok;
 }
 
 /**
@@ -5228,6 +5346,30 @@ async function revokeScalableAccessToken(accessToken: string, keyPair: ScalableK
 }
 
 /**
+ * Revoca entrambi i token senza mai lanciare: un fallimento su uno non blocca l'altro.
+ * Restituisce true se Scalable ha confermato la revoca del refresh token.
+ */
+async function revokeScalableCredentials(
+  refreshToken: unknown,
+  accessToken: unknown,
+  keyPair?: ScalableKeyPair,
+): Promise<boolean> {
+  let revoked = false;
+  if (typeof refreshToken === "string" && refreshToken) {
+    revoked = await revokeScalableToken(refreshToken, keyPair).catch((err) => {
+      console.warn("[Scalable Revoke] Refresh token:", err instanceof Error ? err.message : "errore");
+      return false;
+    });
+  }
+  if (typeof accessToken === "string" && accessToken && keyPair && !isDemoToken(accessToken)) {
+    await revokeScalableAccessToken(accessToken, keyPair).catch((err) => {
+      console.warn("[Scalable Revoke] Access token:", err instanceof Error ? err.message : "errore");
+    });
+  }
+  return revoked;
+}
+
+/**
  * Callable Function to disconnect and completely purge Scalable Capital integration configuration.
  */
 export const disconnectScalableAccount = onCall(
@@ -5239,21 +5381,11 @@ export const disconnectScalableAccount = onCall(
     try {
       const configSnap = await readScalableConfig(db, userId);
       const config = configSnap.data() || {};
-      const refreshToken = typeof config.refreshToken === "string" ? config.refreshToken : "";
-      const accessToken = typeof config.apiToken === "string" ? config.apiToken : "";
       const keyPair = config.dpopPrivateKey && config.dpopPublicKeyJwk ? {
         privateKey: config.dpopPrivateKey as string,
         publicJwk: config.dpopPublicKeyJwk as ScalableKeyPair["publicJwk"],
       } : undefined;
-
-      if (refreshToken) {
-        revoked = await revokeScalableToken(refreshToken, keyPair);
-      }
-      if (accessToken && keyPair && !isDemoToken(accessToken)) {
-        await revokeScalableAccessToken(accessToken, keyPair).catch((err) => {
-          console.warn("[disconnectScalableAccount] Access token revoke skipped:", err instanceof Error ? err.message : "errore");
-        });
-      }
+      revoked = await revokeScalableCredentials(config.refreshToken, config.apiToken, keyPair);
     } catch (revokeErr) {
       console.warn("[disconnectScalableAccount] Revoca non riuscita:", revokeErr instanceof Error ? revokeErr.message : "errore");
     }
@@ -5275,6 +5407,7 @@ export const disconnectScalableAccount = onCall(
       db.doc(`portfolios/${userId}/settings/scalable_portfolio_groups`).delete(),
       db.doc(`portfolios/${userId}/settings/scalable_tax_report`).delete(),
       db.doc(`portfolios/${userId}/settings/scalable_quotes`).delete(),
+      db.doc(`portfolios/${userId}/settings/scalable_portfolio_chart`).delete(),
       publicRef.get().then((snap) => {
         if (!snap.exists) return;
         const keep = ["interestPlan", "interestRate", "includeCashInTotal"];
@@ -5504,18 +5637,11 @@ export const deleteUserAccount = onCall(
     try {
       const configSnap = await readScalableConfig(db, userId);
       const config = configSnap.data() || {};
-      const refreshToken = typeof config.refreshToken === "string" ? config.refreshToken : "";
-      const accessToken = typeof config.apiToken === "string" ? config.apiToken : "";
       const keyPair = config.dpopPrivateKey && config.dpopPublicKeyJwk ? {
         privateKey: config.dpopPrivateKey as string,
         publicJwk: config.dpopPublicKeyJwk as ScalableKeyPair["publicJwk"],
       } : undefined;
-      if (refreshToken) {
-        await revokeScalableToken(refreshToken, keyPair).catch(() => false);
-      }
-      if (accessToken && keyPair && !isDemoToken(accessToken)) {
-        await revokeScalableAccessToken(accessToken, keyPair).catch(() => {});
-      }
+      await revokeScalableCredentials(config.refreshToken, config.apiToken, keyPair);
     } catch {
       // Best-effort revocation before purging all user documents
     }

@@ -274,7 +274,9 @@ export default function ScalableIntegrationScreen() {
       const res = await syncScalablePortfolio({ targetGroup: 'Scalable' });
       const parts = [plural(res.importedCount, 'nuova transazione', 'nuove transazioni')];
       if (res.deduplicatedCount) parts.push(plural(res.deduplicatedCount, 'duplicato unificato', 'duplicati unificati'));
-      setNotice({ tone: 'success', text: `Sincronizzazione completata: ${parts.join(', ')}.` });
+      setNotice(res.incompleteSections?.length
+        ? { tone: 'info', text: `Sincronizzazione parziale: ${parts.join(', ')}. Scalable non ha risposto per alcuni dati, che restano quelli dell'ultima volta.` }
+        : { tone: 'success', text: `Sincronizzazione completata: ${parts.join(', ')}.` });
     } catch (err) {
       setNotice({ tone: 'error', text: friendlyError(err, 'Sincronizzazione non riuscita. I dati mostrati sono quelli dell\'ultima sincronizzazione.') });
     } finally {

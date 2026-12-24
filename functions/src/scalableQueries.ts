@@ -4,6 +4,7 @@ export const RESOLVE_BROKER_IDS_QUERY = `
       id
       brokerPortfolios {
         id
+        configuration
       }
     }
   }
@@ -137,11 +138,12 @@ export const BROKER_TRANSACTIONS_QUERY = `
     $portfolioId: ID!
     $brokerInput: BrokerTransactionInput!
     $cryptoInput: CryptoTransactionInput!
+    $includeSecurities: Boolean!
     $includeCrypto: Boolean!
   ) {
     account(id: $accountId) {
       brokerPortfolio(id: $portfolioId) {
-        moreTransactions(input: $brokerInput) {
+        moreTransactions(input: $brokerInput) @include(if: $includeSecurities) {
           cursor
           total
           transactions {
@@ -365,7 +367,7 @@ export const BROKER_CRYPTO_PRICE_ALERTS_QUERY = `
     account(id: $accountId) {
       brokerPortfolio(id: $portfolioId) {
         crypto {
-          priceAlerts {
+          priceAlerts(activeOnly: false) {
             itemsPerInstrument {
               items {
                 id
@@ -511,6 +513,7 @@ export const DISCOVER_OVERNIGHT_ACCOUNTS_QUERY = `
       savingsAccounts {
         __typename
         id
+        configuration
         state
       }
     }
@@ -580,6 +583,7 @@ export const FIXED_TERM_LIST_QUERY = `
         fixedTerm
         interestRate
         totalAmount
+        configuration
         endDate { time }
         personalizations { name }
       }
@@ -760,8 +764,8 @@ export interface ScalableGraphQLResponseData {
   }>;
   account?: {
     id?: string;
-    brokerPortfolios?: Array<{ id?: string }>;
-    savingsAccounts?: Array<{ __typename?: string; id?: string; state?: string }>;
+    brokerPortfolios?: Array<{ id?: string; configuration?: string }>;
+    savingsAccounts?: Array<{ __typename?: string; id?: string; configuration?: string; state?: string }>;
     savingsAccount?: {
       id?: string;
       totalAmount?: number | string;
@@ -792,6 +796,7 @@ export interface ScalableGraphQLResponseData {
     };
     fixedTermSavingsAccounts?: Array<{
       id?: string;
+      configuration?: string;
       state?: string;
       fixedTerm?: string;
       interestRate?: number | string;

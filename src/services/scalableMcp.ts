@@ -37,6 +37,8 @@ export interface SyncResult {
   savingsPlansCount?: number;
   priceAlertsCount?: number;
   cashBalance?: number;
+  /** Parti non aggiornate per un errore di Scalable: restano i dati precedenti */
+  incompleteSections?: string[];
   syncedAt: string;
 }
 
