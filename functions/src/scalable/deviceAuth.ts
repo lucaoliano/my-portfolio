@@ -1,4 +1,4 @@
-import { getFirestore, FieldValue } from "firebase-admin/firestore";
+import { getFirestore, FieldValue, Firestore } from "firebase-admin/firestore";
 import { onCall, HttpsError, CallableRequest } from "firebase-functions/v2/https";
 import * as crypto from "crypto";
 import { assertAuthorizedRequest, enforceRateLimit } from "../authGuard.js";
@@ -7,6 +7,7 @@ import {
   decryptSecretFields,
   encryptSecretFields,
   scalablePendingAuthRef,
+  scalablePublicConfigRef,
   writeScalableConfig,
 } from "../scalableVault.js";
 import {
@@ -167,12 +168,22 @@ export const startScalableDeviceAuth = onCall(async (request: CallableRequest<Re
 });
 
 /**
- * Callable Function to poll Scalable Capital for device code authorization.
+ * Revoca i token di un collegamento abbandonato. Con una sessione già attiva non revoca: l'emittente
+ * potrebbe invalidare l'intera autorizzazione e chiudere anche quella in uso.
  */
-export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Record<string, never>>) => {
-  const userId = assertAuthorizedRequest(request, "Devi essere autenticato.");
-  const db = getFirestore();
-  await enforceRateLimit(db, userId, "pollScalableDeviceAuth", { minIntervalMs: 800 });
+async function revokeUnusedLogin(
+  db: Firestore,
+  userId: string,
+  refreshToken: unknown,
+  accessToken: unknown,
+  keyPair: ScalableKeyPair,
+): Promise<void> {
+  const current = (await scalablePublicConfigRef(db, userId).get()).data();
+  if (current?.enabled === true && current.status === "connected") return;
+  await revokeScalableCredentials(refreshToken, accessToken, keyPair);
+}
+
+export async function pollDeviceAuthForUser(db: Firestore, userId: string) {
   const pendingDocRef = scalablePendingAuthRef(db, userId);
   const pendingSnap = await pendingDocRef.get();
 
@@ -187,6 +198,7 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
     dpopPublicKeyJwk: { kty: string; crv: string; x: string; y: string };
     expiresAt: string;
     createdAt?: string;
+    tokensIssuedAt?: string;
     mfaSessionId?: string;
     accessToken?: string;
     refreshToken?: string;
@@ -202,7 +214,7 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
 
   if (new Date(pending.expiresAt) < new Date()) {
     await pendingDocRef.delete();
-    await revokeScalableCredentials(pending.refreshToken, pending.accessToken, keyPair);
+    await revokeUnusedLogin(db, userId, pending.refreshToken, pending.accessToken, keyPair);
     return { status: "expired", message: "Codice sessione scaduto. Riprova." };
   }
 
@@ -212,7 +224,7 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
     return snap.exists && snap.data()?.createdAt === pending.createdAt;
   };
   const abandonLogin = async (accessToken?: string | null, refreshToken?: string | null) => {
-    await revokeScalableCredentials(refreshToken, accessToken, keyPair);
+    await revokeUnusedLogin(db, userId, refreshToken, accessToken, keyPair);
     return { status: "not_found", message: "Collegamento annullato." };
   };
 
@@ -221,12 +233,16 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
     refreshToken: string | undefined | null,
     idToken: string | undefined | null,
     expiresIn: number | undefined,
+    // Il limite di 7 giorni decorre dall'emissione dei token, non dalla conferma 2FA
+    issuedAt = pending.tokensIssuedAt || pending.createdAt,
   ) => {
     if (!(await isStillPending())) return abandonLogin(accessToken, refreshToken);
     const expiresAt = expiresIn ?
       new Date(Date.now() + expiresIn * 1000).toISOString() :
       undefined;
     const extractedSessionId = extractSessionIdFromToken(accessToken, idToken || undefined);
+    const previous = (await scalablePublicConfigRef(db, userId).get()).data();
+    // I token precedenti non si revocano: l'emittente potrebbe invalidare anche quelli appena emessi
     await writeScalableConfig(
       db,
       userId,
@@ -237,12 +253,14 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
         idToken: idToken || null,
         sessionId: extractedSessionId || null,
         tokenExpiresAt: expiresAt,
+        sessionStartedAt: issuedAt || new Date().toISOString(),
         dpopPrivateKey: pending.dpopPrivateKey,
         dpopPublicKeyJwk: pending.dpopPublicKeyJwk,
         serverUrl: DEFAULT_SCALABLE_MCP_URL,
         status: "connected",
         readOnly: true,
-        autoSync: true,
+        // Ricollegandosi resta la scelta dell'utente
+        autoSync: typeof previous?.autoSync === "boolean" ? previous.autoSync : true,
         lastTestedAt: new Date().toISOString(),
         errorMessage: FieldValue.delete(),
       },
@@ -285,7 +303,7 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
       }
 
       await pendingDocRef.delete();
-      await revokeScalableCredentials(pending.refreshToken, pending.accessToken, keyPair);
+      await revokeUnusedLogin(db, userId, pending.refreshToken, pending.accessToken, keyPair);
       return {
         status: "denied",
         message: mfaStatus === "DENY" ?
@@ -348,6 +366,7 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
   };
 
   if (tokenRes.ok && tokenData.access_token) {
+    const tokensIssuedAt = new Date().toISOString();
     await verifyScalableAccessToken(tokenData.access_token);
     const personId = extractPersonIdFromToken(tokenData.access_token, tokenData.id_token);
     if (!personId) {
@@ -371,6 +390,7 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
           idToken: tokenData.id_token || null,
           expiresIn: tokenData.expires_in || 3600,
           personId,
+          tokensIssuedAt,
         },
         PENDING_AUTH_SECRET_KEYS,
       ),
@@ -395,6 +415,7 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
         tokenData.refresh_token,
         tokenData.id_token,
         tokenData.expires_in,
+        tokensIssuedAt,
       );
     } catch (twoFaErr) {
       // Mai saltare la verifica 2FA silenziosamente in caso di errore di rete/backend
@@ -422,14 +443,19 @@ export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Rec
     status: "error",
     message: tokenData.error_description || tokenData.error || "Verifica autorizzazione in corso...",
   };
-});
+}
 
 /**
- * Pulisce lo stato pending di autorizzazione su annullamento lato client.
+ * Callable Function to poll Scalable Capital for device code authorization.
  */
-export const cancelScalableDeviceAuth = onCall(async (request: CallableRequest<Record<string, never>>) => {
+export const pollScalableDeviceAuth = onCall(async (request: CallableRequest<Record<string, never>>) => {
   const userId = assertAuthorizedRequest(request, "Devi essere autenticato.");
   const db = getFirestore();
+  await enforceRateLimit(db, userId, "pollScalableDeviceAuth", { minIntervalMs: 800 });
+  return pollDeviceAuthForUser(db, userId);
+});
+
+export async function cancelDeviceAuthForUser(db: Firestore, userId: string) {
   const pendingRef = scalablePendingAuthRef(db, userId);
   const snap = await pendingRef.get();
   await pendingRef.delete();
@@ -437,7 +463,7 @@ export const cancelScalableDeviceAuth = onCall(async (request: CallableRequest<R
   try {
     const pending = decryptSecretFields(snap.data() || {}, PENDING_AUTH_SECRET_KEYS);
     if (pending.accessToken && pending.dpopPrivateKey && pending.dpopPublicKeyJwk) {
-      await revokeScalableCredentials(pending.refreshToken, pending.accessToken, {
+      await revokeUnusedLogin(db, userId, pending.refreshToken, pending.accessToken, {
         privateKey: pending.dpopPrivateKey as string,
         publicJwk: pending.dpopPublicKeyJwk as ScalableKeyPair["publicJwk"],
       });
@@ -446,4 +472,12 @@ export const cancelScalableDeviceAuth = onCall(async (request: CallableRequest<R
     console.warn("[cancelScalableDeviceAuth] Revoca non riuscita:", err instanceof Error ? err.message : "errore");
   }
   return { success: true };
+}
+
+/**
+ * Pulisce lo stato pending di autorizzazione su annullamento lato client.
+ */
+export const cancelScalableDeviceAuth = onCall(async (request: CallableRequest<Record<string, never>>) => {
+  const userId = assertAuthorizedRequest(request, "Devi essere autenticato.");
+  return cancelDeviceAuthForUser(getFirestore(), userId);
 });

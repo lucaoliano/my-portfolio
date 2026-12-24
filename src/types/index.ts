@@ -197,6 +197,8 @@ export interface ScalableMcpConfig {
   hasApiToken?: boolean;
   hasRefreshToken?: boolean;
   tokenExpiresAt?: string;
+  /** Emissione dei token al login: non cambia con i rinnovi, assente sui collegamenti precedenti */
+  sessionStartedAt?: string;
   readOnly: boolean;
   status: 'disconnected' | 'connected' | 'error' | 'expired';
   lastTestedAt?: string;

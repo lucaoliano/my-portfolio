@@ -26,7 +26,7 @@ export default function IntegrationsScreen() {
       ? { label: 'Collegato', color: colors.scalable }
       : { label: 'Da ricollegare', color: colors.warning };
 
-  const lastSync = config?.status === 'connected' && config.lastSyncedAt
+  const lastSync = config?.enabled && config.lastSyncedAt
     ? new Date(config.lastSyncedAt).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
     : null;
 

@@ -44,6 +44,7 @@ export const testScalableMcp = onCall(async (request: CallableRequest<TestConnec
       serverUrl: DEFAULT_SCALABLE_MCP_URL,
       status: "connected",
       lastTestedAt: new Date().toISOString(),
+      sessionStartedAt: FieldValue.delete(),
       errorMessage: FieldValue.delete(),
     });
     return {
@@ -114,7 +115,7 @@ export const testScalableMcp = onCall(async (request: CallableRequest<TestConnec
         await markScalableExpiredIfTokenUnchanged(db, userId, config.refreshToken as string | undefined);
         throw new HttpsError(
           "unauthenticated",
-          "Sessione Scalable Capital scaduta o revocata. Clicca su 'Disconnetti' e riconnetti il conto per aggiornare l'autorizzazione.",
+          "Sessione Scalable Capital scaduta o revocata. Tocca 'Ricollega il conto' per aggiornare l'autorizzazione.",
         );
       }
       throw new HttpsError(
@@ -148,6 +149,7 @@ export const testScalableMcp = onCall(async (request: CallableRequest<TestConnec
       serverUrl: cleanUrl,
       status: "connected",
       lastTestedAt: new Date().toISOString(),
+      sessionStartedAt: FieldValue.delete(),
       errorMessage: FieldValue.delete(),
     });
 

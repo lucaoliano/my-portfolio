@@ -18,6 +18,7 @@ import {
   isTokenExpiredOrExpiringSoon,
   isScalableAuthError,
 } from "./tokens.js";
+import { scalableSecretsRef } from "../scalableVault.js";
 import { acquireRefreshLock, releaseRefreshLock, persistRotatedSession } from "./session.js";
 
 /**
@@ -97,6 +98,10 @@ export async function refreshScalableToken(
         return;
       }
       if (!saved) {
+        // Ricollegato nel frattempo: resta la nuova sessione, e revocare la vecchia potrebbe chiudere anche quella
+        if ((await scalableSecretsRef(db, userId).get()).data()?.refreshToken) {
+          throw new Error("Sessione Scalable sostituita da un nuovo accesso: riprova.");
+        }
         // Conto scollegato durante il rinnovo: i token appena emessi non devono sopravvivere
         await revokeScalableCredentials(newRefreshToken, newAccessToken, keyPair);
         throw new Error("Sessione Scalable non attiva: il conto è stato scollegato durante il rinnovo.");

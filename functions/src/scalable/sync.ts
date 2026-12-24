@@ -199,7 +199,7 @@ export async function syncScalableForUser(db: Firestore, userId: string, data: S
           await markScalableExpiredIfTokenUnchanged(db, userId, config.refreshToken as string | undefined);
           throw new HttpsError(
             "unauthenticated",
-            "Sessione Scalable Capital scaduta o revocata. Clicca su 'Disconnetti' e riconnetti il conto per aggiornare l'autorizzazione.",
+            "Sessione Scalable Capital scaduta o revocata. Tocca 'Ricollega il conto' per aggiornare l'autorizzazione.",
           );
         }
         throw new HttpsError(
@@ -374,7 +374,7 @@ export async function syncScalableForUser(db: Firestore, userId: string, data: S
         errMsg.includes("Token refresh fallito") ||
         errMsg.includes("invalid_grant")
         ) {
-          errMsg = "Sessione Scalable Capital scaduta. Tocca 'Disconnetti' e riconnetti il conto per aggiornare l'autorizzazione.";
+          errMsg = "Sessione Scalable Capital scaduta. Tocca 'Ricollega il conto' per aggiornare l'autorizzazione.";
         }
         throw new HttpsError("unavailable", `Errore durante la sincronizzazione con Scalable: ${errMsg}`);
       } finally {

@@ -13,7 +13,7 @@ import {
   Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { CheckCircle2, AlertCircle, RefreshCw, Copy, ExternalLink, ChevronRight, Lock } from '../../components/icons';
 import { ScreenHeader } from '../../components/ScreenHeader';
 import * as Clipboard from 'expo-clipboard';
@@ -38,7 +38,8 @@ import {
 } from '../../services/scalableMcp';
 import { ScalableQuoteSource } from '../../services/yahooFinance';
 import { ScalableRetirementAccount, ScalableSavingsPlanCosts } from '../../types';
-import { formatNumber, formatDate, getCurrencySymbol, parseLocalNumber, formatInputNumber } from '../../utils/formatters';
+import { formatNumber, formatDate, getCurrencySymbol, parseLocalNumber, formatInputNumber, formatWhen, whenWithPreposition } from '../../utils/formatters';
+import { scalableSessionEnd } from '../../utils/scalableSession';
 import { useScalableConfig } from '../../hooks/useScalableConfig';
 import { useScalableSavingsPlans } from '../../hooks/useScalableSavingsPlans';
 import { useScalablePriceAlerts } from '../../hooks/useScalablePriceAlerts';
@@ -77,16 +78,6 @@ const openExternal = (url: string) => {
   } else {
     Linking.openURL(url).catch(() => {});
   }
-};
-
-const formatWhen = (iso?: string) => {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return null;
-  const time = d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
-  return d.toDateString() === new Date().toDateString()
-    ? `oggi alle ${time}`
-    : `${d.toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })} alle ${time}`;
 };
 
 /**
@@ -253,6 +244,22 @@ export default function ScalableIntegrationScreen() {
       setStarting(false);
     }
   };
+
+  // "Ricollega" da altre schermate (?reconnect=1): avvia il codice una sola volta, poi il parametro sparisce
+  const { reconnect } = useLocalSearchParams<{ reconnect?: string }>();
+  const reconnectHandled = useRef(false);
+  useEffect(() => {
+    if (!reconnect) {
+      reconnectHandled.current = false;
+      return;
+    }
+    if (loading || reconnectHandled.current) return;
+    reconnectHandled.current = true;
+    router.setParams({ reconnect: undefined });
+    const expiringSoon = isConnected && scalableSessionEnd(config?.sessionStartedAt, new Date())?.expiringSoon;
+    if ((isExpired || expiringSoon) && !session && !starting) setTimeout(() => void startConnection(), 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reconnect, loading]);
 
   const cancelConnection = () => {
     stopPolling();
@@ -422,6 +429,8 @@ export default function ScalableIntegrationScreen() {
   }
 
   const lastSync = formatWhen(config?.lastSyncedAt);
+  const sessionEnd = isConnected ? scalableSessionEnd(config?.sessionStartedAt, new Date()) : null;
+  const sessionEndWhen = formatWhen(sessionEnd?.endsAt.toISOString());
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
@@ -551,6 +560,11 @@ export default function ScalableIntegrationScreen() {
                   ? 'Scalable ha chiuso la sessione. Ricollega il conto con un nuovo codice: transazioni, piani e preferenze restano dove sono.'
                   : lastSync ? `Ultima sincronizzazione ${lastSync}.` : 'Nessuna sincronizzazione ancora completata.'}
               </Text>
+              {sessionEndWhen && (
+                <Text style={styles.muted}>
+                  Accesso valido al massimo fino {whenWithPreposition('a', sessionEndWhen)}. Finisce prima se non apri l&apos;app per 24 ore.
+                </Text>
+              )}
               {isExpired ? (
                 <>
                   <TouchableOpacity style={styles.primaryButton} onPress={startConnection} disabled={starting} accessibilityRole="button">
@@ -568,6 +582,11 @@ export default function ScalableIntegrationScreen() {
                       <Text style={styles.primaryButtonText}>Sincronizza ora</Text>
                     </>
                   )}
+                </TouchableOpacity>
+              )}
+              {isConnected && (
+                <TouchableOpacity style={styles.textButton} onPress={startConnection} disabled={starting} accessibilityRole="button">
+                  {starting ? <ActivityIndicator color={colors.text} /> : <Text style={styles.textButtonLabel}>Ricollega il conto</Text>}
                 </TouchableOpacity>
               )}
               <View style={[styles.rowBetween, styles.settingRow]}>

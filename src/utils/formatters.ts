@@ -127,3 +127,23 @@ export const formatDecimal = (value: number, digits: number): string => {
     return new Intl.NumberFormat(LOCALE, options).format(value);
   }
 };
+
+/** "oggi alle 18:30", "ieri alle …", "domani alle …" o "12 dic alle …"; null se la data manca o non è valida. */
+export const formatWhen = (iso: string | undefined, now: Date = new Date()): string | null => {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return null;
+  const dayOffset = (offset: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset).toDateString();
+  const day = d.toDateString() === dayOffset(0) ? 'oggi'
+    : d.toDateString() === dayOffset(-1) ? 'ieri'
+    : d.toDateString() === dayOffset(1) ? 'domani'
+    : d.toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
+  return `${day} alle ${d.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' })}`;
+};
+
+/** Preposizione davanti a `formatWhen`: "di oggi" / "del 12 dic" / "dell'8 dic", "a domani" / "al 12 dic". */
+export const whenWithPreposition = (preposition: 'di' | 'a', when: string): string => {
+  if (!/^\d/.test(when)) return `${preposition} ${when}`;
+  const article = preposition === 'di' ? 'del' : 'al';
+  return /^(1|8|11)\s/.test(when) ? `${article}l'${when}` : `${article} ${when}`;
+};

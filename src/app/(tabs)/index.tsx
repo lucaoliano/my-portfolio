@@ -10,7 +10,7 @@ import { Search, ChevronRight, ChevronDown, PieChart as PieChartIcon, Coins, Bel
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { useAppTheme } from '../../theme/ThemeContext';
-import { formatNumber, formatSignedCurrency } from '../../utils/formatters';
+import { formatNumber, formatSignedCurrency, formatWhen as formatDayTime, whenWithPreposition } from '../../utils/formatters';
 import { AssetCard } from '../../components/AssetCard';
 import { MetricChip } from '../../components/MetricChip';
 import { PieChartComponent } from '../../components/PieChartComponent';
@@ -31,6 +31,8 @@ import { saveScalableConfig } from '../../services/scalableMcp';
 import { usePeriodSeries } from '../../hooks/usePeriodSeries';
 import { calculateNetWorth } from '../../utils/netWorth';
 import { NetWorthCard } from '../../components/dashboard/NetWorthCard';
+import { ScalableSessionNotice } from '../../components/dashboard/ScalableSessionNotice';
+import { scalableSessionEnd } from '../../utils/scalableSession';
 import { SyncBanner } from '../../components/dashboard/SyncBanner';
 import { useScalableSync } from '../../hooks/useScalableSync';
 import { useWideLayout } from '../../hooks/useWideLayout';
@@ -52,6 +54,9 @@ const isScalablePeriodKey = (m: string): m is ScalablePeriodKey => PERIODS.some(
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 const signedPercent = (value: number) => `${value >= 0 ? '+' : ''}${formatNumber(value)}%`;
+
+// Avviso di scadenza già chiuso (per inizio sessione): resta chiuso finché l'app è aperta
+let dismissedSessionWarning: string | undefined;
 
 export const PortfolioScreen = () => {
   const { colors } = useAppTheme();
@@ -77,6 +82,7 @@ export const PortfolioScreen = () => {
   };
 
   const [autoSyncSettled, setAutoSyncSettled] = useState(false);
+  const [dismissedWarning, setDismissedWarning] = useState(dismissedSessionWarning);
 
   const {
     allTransactions,
@@ -86,6 +92,7 @@ export const PortfolioScreen = () => {
     scalableConfig,
     scalableConfigLoading,
     isScalableConnected,
+    hasScalableData,
     scalableCash,
     configuredInterestRate,
     includeCashInTotal,
@@ -473,10 +480,36 @@ export const PortfolioScreen = () => {
   const activePortfolio = portfolios.find(p => p.id === selectedPortfolioId);
   const portfolioPrefix = activePortfolio && selectedPortfolioId !== 'all' ? `${activePortfolio.name} · ` : '';
   // Patrimonio complessivo: solo nella vista globale, con il conto collegato
-  const netWorth = isScalableConnected && !isSubPortfolio
+  const netWorth = hasScalableData && !isSubPortfolio
     ? calculateNetWorth(globalTotalValue, scalableConfig, fxMissingSymbols.length)
     : null;
-  const mismatchCount = isScalableConnected ? scalableConfig?.positionMismatches?.length ?? 0 : 0;
+  const mismatchCount = hasScalableData ? scalableConfig?.positionMismatches?.length ?? 0 : 0;
+  const isScalableExpired = hasScalableData && !isScalableConnected;
+  const sessionEnd = isScalableConnected ? scalableSessionEnd(scalableConfig?.sessionStartedAt, new Date()) : null;
+  const syncedWhen = formatDayTime(scalableConfig?.lastSyncedAt);
+  const reconnectScalable = () => router.push({ pathname: '/integrations/scalable', params: { reconnect: '1' } });
+  let sessionNotice: React.ReactNode = null;
+  if (isScalableExpired) {
+    sessionNotice = (
+      <ScalableSessionNotice
+        text={syncedWhen
+          ? `Sessione scaduta. Dati Scalable ${whenWithPreposition('di', syncedWhen)}.`
+          : 'Sessione scaduta. Dati Scalable dell\'ultima sincronizzazione (data non disponibile).'}
+        onReconnect={reconnectScalable}
+      />
+    );
+  } else if (sessionEnd?.expiringSoon && dismissedWarning !== scalableConfig?.sessionStartedAt) {
+    sessionNotice = (
+      <ScalableSessionNotice
+        text={`La sessione Scalable scade ${formatDayTime(sessionEnd.endsAt.toISOString())}.`}
+        onReconnect={reconnectScalable}
+        onDismiss={() => {
+          dismissedSessionWarning = scalableConfig?.sessionStartedAt;
+          setDismissedWarning(dismissedSessionWarning);
+        }}
+      />
+    );
+  }
   const cashExcluded = scalableCash > 0 && !includeCashInTotal;
   const heroLabel = cashExcluded ? `${portfolioPrefix}Valore dei titoli` : `${portfolioPrefix}Bilancio totale`;
   const unreachable = quotesError ? 'servizio prezzi non raggiungibile' : 'cambio non disponibile';
@@ -613,6 +646,7 @@ export const PortfolioScreen = () => {
 
   const summary = (
     <View style={styles.header}>
+      {sessionNotice}
       <Text style={styles.headerSubtitle}>{heroLabel}</Text>
       <CopyableText
         style={styles.headerTitle}
@@ -697,7 +731,7 @@ export const PortfolioScreen = () => {
       )}
 
       {/* Liquidità Scalable: una riga, il dettaglio è nella schermata dell'integrazione */}
-      {isScalableConnected && (
+      {hasScalableData && (
         <TouchableOpacity
           style={styles.cashRow}
           onPress={() => router.push('/integrations/scalable')}
@@ -734,7 +768,7 @@ export const PortfolioScreen = () => {
       )}
 
       {/* Price alert Scalable */}
-      {isScalableConnected && alertCount > 0 && (
+      {hasScalableData && alertCount > 0 && (
         <TouchableOpacity
           style={[
             styles.priceAlertBanner,
@@ -829,16 +863,16 @@ export const PortfolioScreen = () => {
           )}
         </View>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          {(isScalableConnected || scalableConfig?.status === 'expired') && (
+          {hasScalableData && (
             <TouchableOpacity
               style={[
                 styles.scalableTopBarBtn,
                 scalableSyncing && styles.scalableTopBarBtnActive,
-                scalableConfig?.status === 'expired' && styles.scalableTopBarBtnExpired,
+                isScalableExpired && styles.scalableTopBarBtnExpired,
               ]}
               onPress={() => {
-                if (scalableConfig?.status === 'expired') {
-                  router.push('/integrations/scalable');
+                if (isScalableExpired) {
+                  reconnectScalable();
                 } else if (!scalableSyncing) {
                   handleSyncScalable(false);
                 }
@@ -847,7 +881,7 @@ export const PortfolioScreen = () => {
               activeOpacity={0.7}
               accessibilityRole="button"
               accessibilityLabel={
-                scalableConfig?.status === 'expired'
+                isScalableExpired
                   ? 'Sessione Scalable scaduta, ricollega il conto'
                   : 'Sincronizza con Scalable'
               }
@@ -856,7 +890,7 @@ export const PortfolioScreen = () => {
             >
               {scalableSyncing ? (
                 <ActivityIndicator size={12} color={colors.scalable} style={{ marginRight: syncIconOnly ? 0 : 6 }} />
-              ) : scalableConfig?.status === 'expired' ? (
+              ) : isScalableExpired ? (
                 <AlertCircle size={12} color={colors.negative} style={{ marginRight: syncIconOnly ? 0 : 6 }} />
               ) : (
                 <RefreshCw size={12} color={colors.scalable} style={{ marginRight: syncIconOnly ? 0 : 6 }} />
@@ -865,9 +899,9 @@ export const PortfolioScreen = () => {
               {!syncIconOnly && (
                 <Text style={[
                   styles.scalableTopBarBtnText,
-                  scalableConfig?.status === 'expired' && { color: colors.negative }
+                  isScalableExpired && { color: colors.negative }
                 ]}>
-                  {scalableSyncing ? 'Sincronizzo…' : scalableConfig?.status === 'expired' ? 'Ricollega' : 'Sincronizza'}
+                  {scalableSyncing ? 'Sincronizzo…' : isScalableExpired ? 'Ricollega' : 'Sincronizza'}
                 </Text>
               )}
             </TouchableOpacity>
@@ -1163,7 +1197,7 @@ export const PortfolioScreen = () => {
           banner={syncBanner}
           // Con la barra in basso il margine di sicurezza è già suo
           bottom={(isWide ? insets.bottom : 0) + spacing.lg}
-          onReconnect={() => router.push('/integrations/scalable')}
+          onReconnect={reconnectScalable}
           onRetry={() => handleSyncScalable(false)}
           onClose={dismissSyncBanner}
         />

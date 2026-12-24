@@ -18,7 +18,7 @@ export default function HealthCheckScreen() {
   const { colors } = useAppTheme();
   const styles = getStyles(colors);
   const userId = auth.currentUser?.uid;
-  const { healthCheck, allAssets, isScalableConnected, scalableCash, includeCashInTotal, isInitialLoading } = usePortfolioOverview(userId);
+  const { healthCheck, allAssets, hasScalableData, scalableCash, includeCashInTotal, isInitialLoading } = usePortfolioOverview(userId);
   const investedValue = allAssets.reduce((sum, a) => sum + a.currentTotalValue, 0);
 
   return (
@@ -46,7 +46,7 @@ export default function HealthCheckScreen() {
               ? `. ${healthCheck.incompleteAssets === 1 ? '1 titolo senza prezzo o cambio aggiornato non è pesato correttamente' : `${healthCheck.incompleteAssets} titoli senza prezzo o cambio aggiornato non sono pesati correttamente`}: i pesi sono provvisori.`
               : ''}
           </ThemedText>
-          <PortfolioHealthCheckCard healthCheck={healthCheck} hasCashData={isScalableConnected} />
+          <PortfolioHealthCheckCard healthCheck={healthCheck} hasCashData={hasScalableData} />
         </ScrollView>
       )}
     </SafeAreaView>

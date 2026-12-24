@@ -164,6 +164,7 @@ function setup(initial: Record<string, Doc> = {}, over: Partial<Broker> = {}) {
 
 test("completa: marca il deposito, e la seconda identica non scrive movimenti nÃ© schede", async () => {
   const env = setup({
+    [PUBLIC_DOC]: { enabled: true, status: "connected", sessionStartedAt: "2026-03-01T10:00:00.000Z" },
     [`${BASE}/transactions/m1`]: { symbol: "AAPL", name: "Apple", quantity: 2, purchasePrice: 100, date: "2026-03-10", type: "BUY" },
   });
   const first = await env.sync();
@@ -177,6 +178,7 @@ test("completa: marca il deposito, e la seconda identica non scrive movimenti nÃ
   const second = await env.sync();
   assert.deepEqual(env.userWrites(), []);
   assert.equal(second.mode === "full" && second.updatedCount + second.importedCount, 0);
+  assert.equal(env.config().sessionStartedAt, "2026-03-01T10:00:00.000Z");
 });
 
 test("completa: con il cambio di deposito i vecchi movimenti restano", async () => {

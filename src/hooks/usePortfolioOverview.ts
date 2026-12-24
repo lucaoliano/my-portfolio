@@ -66,8 +66,10 @@ export const usePortfolioOverview = (
   );
 
   const isScalableConnected = !!scalableConfig?.enabled && scalableConfig?.status === 'connected';
+  // Dati salvati da mostrare anche a sessione scaduta; isScalableConnected serve per chiamare Scalable
+  const hasScalableData = !!scalableConfig?.enabled && scalableConfig.status !== 'disconnected';
   const isScalablePortfolio = !isFiltered || selectedPortfolioId === 'default' || selectedPortfolioId === settings?.defaultPortfolioId;
-  const scalableCash = (isScalableConnected && isScalablePortfolio) ? (scalableConfig?.cashBalance || 0) : 0;
+  const scalableCash = (hasScalableData && isScalablePortfolio) ? (scalableConfig?.cashBalance || 0) : 0;
   // undefined = tasso mai impostato dall'utente: la UI non deve mostrarne uno inventato
   const configuredInterestRate = scalableConfig?.interestRate;
   const includeCashInTotal = scalableConfig?.includeCashInTotal ?? false;
@@ -113,12 +115,12 @@ export const usePortfolioOverview = (
       configuredInterestRate ?? null,
       scalableSavingsPlans,
       {
-        scalableConnected: isScalableConnected && isScalablePortfolio,
+        scalableConnected: hasScalableData && isScalablePortfolio,
         includeCashInWeights: includeCashInTotal,
         incompleteAssets: aggregation.fxMissingSymbols.length + aggregation.missingPriceSymbols.length,
       }
     ),
-    [aggregation.fxMissingSymbols.length, aggregation.missingPriceSymbols.length, allAssets, scalableCash, scalableConfig?.interestPlan, configuredInterestRate, scalableSavingsPlans, isScalableConnected, isScalablePortfolio, includeCashInTotal]
+    [aggregation.fxMissingSymbols.length, aggregation.missingPriceSymbols.length, allAssets, scalableCash, scalableConfig?.interestPlan, configuredInterestRate, scalableSavingsPlans, hasScalableData, isScalablePortfolio, includeCashInTotal]
   );
 
   const isInitialLoading =
@@ -134,6 +136,7 @@ export const usePortfolioOverview = (
     scalableConfig,
     scalableConfigLoading,
     isScalableConnected,
+    hasScalableData,
     scalableCash,
     configuredInterestRate,
     includeCashInTotal,

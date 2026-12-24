@@ -45,7 +45,7 @@ export default function WealthTaxScreen() {
   const [year, setYear] = useState(currentYear);
   const isCurrentYear = year === currentYear;
 
-  const { transactions, aggregation, scalableCash, isScalableConnected, isInitialLoading } = usePortfolioOverview(userId, undefined, { allDeposits: true });
+  const { transactions, aggregation, scalableCash, hasScalableData, isInitialLoading } = usePortfolioOverview(userId, undefined, { allDeposits: true });
   const nowEurByKey = useMemo(() => nowEurByPriceKey(aggregation.globalAssets, transactions), [aggregation.globalAssets, transactions]);
   // L'anno scorso si valuta al 31/12: servono le chiusure storiche, scaricate solo se lo si apre
   const { series, loading: seriesLoading, error: seriesError } = usePeriodSeries(transactions, !isCurrentYear);
@@ -78,12 +78,12 @@ export default function WealthTaxScreen() {
       .map(b => {
         const txs = transactions.filter(t => brokerOf(t) === b.id && t.date.slice(0, 10) <= `${year}-12-31`);
         // Del saldo di liquidità conosciamo solo quello di oggi
-        const cash = b.id === 'scalable' && isScalableConnected && isCurrentYear ? scalableCash : null;
+        const cash = b.id === 'scalable' && hasScalableData && isCurrentYear ? scalableCash : null;
         if (txs.length === 0 && !cash) return null;
         return { ...b, estimate: estimateWealthTax(txs, year, priceAt, cash) };
       })
       .filter((b): b is { id: BrokerId; label: string; estimate: WealthTaxEstimate } => b !== null && (b.estimate.lines.length > 0 || b.estimate.cash !== null || b.estimate.missing.length > 0));
-  }, [isCurrentYear, series, nowEurByKey, transactions, year, isScalableConnected, scalableCash]);
+  }, [isCurrentYear, series, nowEurByKey, transactions, year, hasScalableData, scalableCash]);
 
   const header = <ScreenHeader title="Bollo e IVAFE" />;
 

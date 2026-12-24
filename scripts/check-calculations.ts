@@ -1,5 +1,6 @@
 // Verifiche del calcolo fiscale e dei numeri: npm run test:calc
-import { parseLocalNumber, formatInputNumber, formatNumber, formatQuantity } from '../src/utils/formatters';
+import { parseLocalNumber, formatInputNumber, formatNumber, formatQuantity, formatWhen, whenWithPreposition } from '../src/utils/formatters';
+import { scalableSessionEnd } from '../src/utils/scalableSession';
 import { computeTaxReportFromTransactions as c, classifyTaxTreatment as k, computeTaxReportsByBroker as b } from '../src/utils/taxLossTracker';
 import { Transaction, ScalablePriceAlert } from '../src/types';
 import { calculateAlertStatus } from '../src/utils/priceAlerts';
@@ -272,5 +273,17 @@ eq('net worth leaves out missing and foreign values', [nwGaps.total, nwGaps.visi
 eq('net worth says what is left out', nwGaps.notes, ['2 titoli senza cambio non sono compresi', 'Liquidità non disponibile', 'Portafoglio W: valore non disponibile', 'Estero: in USD, non sommato', 'Nuovo: in apertura, ancora senza saldo']);
 eq('net worth explanation with cash in balance', netWorthExplanation(nw, true), 'Comprende il Bilancio totale (titoli e liquidità) più vincolati, Wealth e previdenza.');
 eq('net worth explanation with cash excluded', netWorthExplanation(nw, false), 'Comprende il valore dei titoli più liquidità, vincolati, Wealth e previdenza.');
+// Fine massima della sessione Scalable: 7 giorni dal login, avviso nelle ultime 24 ore
+const sNow = new Date('2026-12-24T12:00:00Z');
+const sEnd = (start?: string) => { const x = scalableSessionEnd(start, sNow); return x && [x.endsAt.toISOString(), x.expiringSoon]; };
+eq('session 3 days left', sEnd('2026-12-20T12:00:00Z'), ['2026-12-27T12:00:00.000Z', false]);
+eq('session exactly 24h left', sEnd('2026-12-18T12:00:00Z'), ['2026-12-25T12:00:00.000Z', true]);
+eq('session just over 24h left', sEnd('2026-12-18T12:00:01Z'), ['2026-12-25T12:00:01.000Z', false]);
+eq('session without claim', [sEnd(undefined), sEnd(''), sEnd('boh'), sEnd('2026-12-24T13:00:00Z'), sEnd('2026-12-17T12:00:00Z')], [null, null, null, null, null]);
+eq('session tolerates small clock skew', sEnd('2026-12-24T12:01:00Z'), ['2026-12-31T12:01:00.000Z', false]);
+const wNow = new Date(2026, 11, 24, 12, 0);
+const when = (d: Date) => formatWhen(d.toISOString(), wNow);
+eq('when labels', [when(new Date(2026, 11, 24, 18, 30)), when(new Date(2026, 11, 25, 9, 5)), when(new Date(2026, 11, 23, 18, 30)), when(new Date(2026, 11, 12, 18, 30)), formatWhen('boh', wNow), formatWhen(undefined, wNow)], ['oggi alle 18:30', 'domani alle 09:05', 'ieri alle 18:30', '12 dic alle 18:30', null, null]);
+eq('when prepositions', [whenWithPreposition('di', 'oggi alle 18:30'), whenWithPreposition('di', '12 dic alle 18:30'), whenWithPreposition('di', '8 dic alle 18:30'), whenWithPreposition('a', '11 gen alle 18:30'), whenWithPreposition('a', '18 gen alle 18:30')], ['di oggi alle 18:30', 'del 12 dic alle 18:30', "dell'8 dic alle 18:30", "all'11 gen alle 18:30", 'al 18 gen alle 18:30']);
 console.log(fails ? `${fails} FAIL` : 'ALL OK');
 if (fails) process.exit(1);
