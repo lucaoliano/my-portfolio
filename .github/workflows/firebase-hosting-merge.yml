@@ -3,13 +3,15 @@ on:
   push:
     branches:
       - main
+permissions:
+  contents: read
 jobs:
   build_and_deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Install Client Dependencies & Check
@@ -27,12 +29,25 @@ jobs:
           EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID }}
           EXPO_PUBLIC_FIREBASE_APP_CHECK_KEY: ${{ secrets.EXPO_PUBLIC_FIREBASE_APP_CHECK_KEY }}
           EXPO_PUBLIC_DISABLE_EMULATORS: 'true'
-      - uses: FirebaseExtended/action-hosting-deploy@v0
+      - uses: FirebaseExtended/action-hosting-deploy@29553fc0f0df023a63adbadd02d89f8e4011932a # v0.12.0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_FINANCE_95E5D }}
           channelId: live
           projectId: ${{ secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
+          # Stessa versione della devDependency: senza, l'action scarica firebase-tools@latest.
+          firebaseToolsVersion: '15.38.1'
+      - name: Avvisa se l'allowlist utenti è vuota
+        env:
+          ALLOWED_USER_EMAILS: ${{ secrets.ALLOWED_USER_EMAILS }}
+          ALLOWED_USER_UIDS: ${{ secrets.ALLOWED_USER_UIDS }}
+        run: |
+          # Come parseCsvEnv (functions/src/authGuard.ts): solo spazi e virgole equivalgono a vuoto.
+          if [ -z "$(printf '%s%s' "$ALLOWED_USER_EMAILS" "$ALLOWED_USER_UIDS" | tr -d ',[:space:]')" ]; then
+            MSG="ALLOWED_USER_EMAILS e ALLOWED_USER_UIDS sono vuoti: qualsiasi account Google può usare le Functions."
+            echo "::warning title=Allowlist utenti vuota::$MSG"
+            echo ":warning: $MSG" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Deploy Functions & Firestore Rules (pinned firebase-tools)
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_FINANCE_95E5D }}

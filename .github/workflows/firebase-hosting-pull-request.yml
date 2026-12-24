@@ -9,9 +9,9 @@ jobs:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Install Client Dependencies & Check
@@ -29,8 +29,10 @@ jobs:
           EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID }}
           EXPO_PUBLIC_FIREBASE_APP_CHECK_KEY: ${{ secrets.EXPO_PUBLIC_FIREBASE_APP_CHECK_KEY }}
           EXPO_PUBLIC_DISABLE_EMULATORS: 'true'
-      - uses: FirebaseExtended/action-hosting-deploy@v0
+      - uses: FirebaseExtended/action-hosting-deploy@29553fc0f0df023a63adbadd02d89f8e4011932a # v0.12.0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_FINANCE_95E5D }}
           projectId: ${{ secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
+          # Stessa versione della devDependency: senza, l'action scarica firebase-tools@latest.
+          firebaseToolsVersion: '15.38.1'
