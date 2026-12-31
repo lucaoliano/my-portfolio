@@ -27,15 +27,21 @@ const shiftDateKey = (dateStr: string, deltaDays: number) => {
   return d.toISOString().slice(0, 10);
 };
 
+/** Stesso giorno di N mesi fa; se quel mese è più corto, il suo ultimo giorno (31 dic → 30 nov, non 1 dic) */
+const monthsBefore = (d: Date, months: number): Date => {
+  const lastDay = new Date(d.getFullYear(), d.getMonth() - months + 1, 0).getDate();
+  return new Date(d.getFullYear(), d.getMonth() - months, Math.min(d.getDate(), lastDay));
+};
+
 /** Giorno di riferimento iniziale: il valore di partenza è quello alla chiusura di quel giorno. */
 export const periodStart = (key: PeriodKey, today = new Date(), firstTransactionDate?: string): string => {
   const d = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   switch (key) {
     case '1S': d.setDate(d.getDate() - 7); break;
-    case '1M': d.setMonth(d.getMonth() - 1); break;
-    case '6M': d.setMonth(d.getMonth() - 6); break;
+    case '1M': return dateKey(monthsBefore(d, 1));
+    case '6M': return dateKey(monthsBefore(d, 6));
     case 'YTD': return `${today.getFullYear() - 1}-12-31`;
-    case '1A': d.setFullYear(d.getFullYear() - 1); break;
+    case '1A': return dateKey(monthsBefore(d, 12));
     case 'MAX':
     case 'ALL': return shiftDateKey(firstTransactionDate || dateKey(d), -1);
   }
@@ -47,6 +53,8 @@ export interface PeriodResult {
   gain: number;
   /** Rendimento ponderato per il tempo (TWR), in percentuale: i versamenti non lo influenzano */
   percent: number | null;
+  /** Guadagno su valore iniziale + acquisti del periodo, in percentuale; dall'inizio è il rendimento totale sul capitale investito */
+  percentOnCapital: number | null;
   /** Titoli inclusi nel calcolo, su quanti ne servivano */
   coverage: { withData: number; total: number };
 }
@@ -107,7 +115,7 @@ export function computePeriodPerformance(
     if (ok) usable.push({ txs, priceAt, nowEur });
   }
   const coverage = { withData: usable.length, total: relevant.length };
-  if (usable.length === 0) return { gain: 0, percent: null, coverage };
+  if (usable.length === 0) return { gain: 0, percent: null, percentOnCapital: null, coverage };
 
   const valueAt = (date: string) => usable.reduce((v, a) => {
     const q = qtyAt(a.txs, date);
@@ -136,10 +144,18 @@ export function computePeriodPerformance(
   }, 0);
   if (prev > 0) growth *= nowValue / prev;
 
+  // Le vendite non riducono il capitale: conta tutto quello che è stato comprato, come nel rendimento totale
+  const purchases = usable.reduce((sum, a) => sum + a.txs
+    .filter(t => t.date.slice(0, 10) > start && (t.type || 'BUY') === 'BUY')
+    .reduce((s, t) => s + (flowEur(t, a.priceAt) ?? 0), 0), 0);
+  const capital = startValue + purchases;
+  const gain = nowValue - startValue - netFlows;
+
   const exposed = startValue > 0 || netFlows !== 0 || flowDates.length > 0;
   return {
-    gain: nowValue - startValue - netFlows,
+    gain,
     percent: exposed && isFinite(growth) ? (growth - 1) * 100 : null,
+    percentOnCapital: capital > 0 ? (gain / capital) * 100 : null,
     coverage,
   };
 }

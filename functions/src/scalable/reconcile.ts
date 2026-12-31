@@ -21,6 +21,8 @@ export interface ExistingTxDoc {
   detailsSynced?: boolean;
   /** Deposito Scalable da cui arriva il movimento */
   scalablePortfolioId?: string;
+  /** Portafoglio dell'app; assente = quello principale, dove arrivano i movimenti Scalable */
+  portfolioId?: string;
 }
 
 export interface ReconcileInput {
@@ -100,6 +102,13 @@ export function namesCompatible(a: unknown, b: unknown): boolean {
 const sameDeposit = (doc: ExistingTxDoc, portfolioId?: string): boolean =>
   !portfolioId || !doc.scalablePortfolioId || doc.scalablePortfolioId === portfolioId;
 
+/**
+ * Movimento inserito a mano in un altro portafoglio dell'app (es. quello di un familiare con un suo broker):
+ * può avere stesso titolo, quantità e giorno di uno Scalable, ma non è lo stesso acquisto.
+ */
+const belongsToOtherPortfolio = (doc: ExistingTxDoc): boolean =>
+  doc.source !== "scalable_mcp" && Boolean(doc.portfolioId) && doc.portfolioId !== "default";
+
 const isSyntheticDoc = (doc: ExistingTxDoc): boolean =>
   doc.id.startsWith(SYNTHETIC_DOC_PREFIX) || Boolean(doc.externalId?.startsWith(SYNTHETIC_ITEM_PREFIX));
 
@@ -174,6 +183,7 @@ export function planScalableReconcile(input: ReconcileInput): ReconcilePlan {
         !matchedIds.has(d.id) &&
         !(d.id.startsWith("scalable_") && d.id !== `scalable_${item.id}`) &&
         sameDeposit(d, portfolioId) &&
+        !belongsToOtherPortfolio(d) &&
         fuzzyMatch(d, item, assets) === strength,
       ));
     }

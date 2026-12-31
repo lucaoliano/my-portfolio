@@ -18,7 +18,8 @@ import { MetricChip } from '../../components/MetricChip';
 import { PerformanceMatrixCard } from '../../components/PerformanceMatrixCard';
 import { AssetPriceChart } from '../../components/AssetPriceChart';
 import { priceKey } from '../../utils/historyBackfill';
-import { calculatePosition } from '../../utils/portfolioAggregator';
+import { withoutAccountTransfers } from '../../utils/accountTransfers';
+import { calculatePosition, positionDailyChange, quoteInCurrency } from '../../utils/portfolioAggregator';
 import { usePortfolioOverview } from '../../hooks/usePortfolioOverview';
 import { transactionsOfSyncedDeposit } from '../../utils/scalableDeposit';
 import { calculateTransactionsXIRR } from '../../utils/xirr';
@@ -225,14 +226,15 @@ export const AssetDetailsScreen = () => {
     return () => unsubscribe();
   }, [effectiveSymbol, groupName, params.portfolioId]);
 
-  const { aggregation, portfolios, isScalableConnected, scalableConfig, scalableConfigLoading } =
+  const { aggregation, quotesState, portfolios, isScalableConnected, scalableConfig, scalableConfigLoading } =
     usePortfolioOverview(auth.currentUser?.uid, params.portfolioId);
   const syncedPortfolioId = scalableConfig?.syncedPortfolioId;
   // Posizione e rendimenti: solo il deposito sincronizzato. L'elenco sotto mostra tutto, per poterlo modificare
-  const countedTransactions = React.useMemo(
+  const depositTransactions = React.useMemo(
     () => (scalableConfigLoading ? [] : transactionsOfSyncedDeposit(transactions, syncedPortfolioId)),
     [transactions, syncedPortfolioId, scalableConfigLoading]
   );
+  const countedTransactions = React.useMemo(() => withoutAccountTransfers(depositTransactions), [depositTransactions]);
   const pending = loading || scalableConfigLoading;
   const activeGroups = React.useMemo(() => openGroupsOf(countedTransactions), [countedTransactions]);
 
@@ -247,18 +249,22 @@ export const AssetDetailsScreen = () => {
     'EUR';
   const currencySymbol = getCurrencySymbol(displayCurrency);
 
+  // Prezzo nella valuta degli acquisti, come in panoramica; senza cambio non si usa
+  const shownQuote = liveQuote ? quoteInCurrency(liveQuote, displayCurrency, quotesState.fxRates) : null;
+
   // Prezzo reale da Scalable o Yahoo; altrimenti il titolo è valutato al costo e lo diciamo
-  const hasRealPrice = !!scalableAssetData?.currentPrice || !!liveQuote?.regularMarketPrice || params.hasPrice !== '0';
+  const hasRealPrice = !!scalableAssetData?.currentPrice || !!shownQuote?.regularMarketPrice || params.hasPrice !== '0';
   const numericCurrentPrice = scalableAssetData?.currentPrice ??
-    liveQuote?.regularMarketPrice ??
+    shownQuote?.regularMarketPrice ??
     (initialCurrentPrice > 0 ? initialCurrentPrice : averagePrice);
   // regularMarketChange è per singola quota, mentre il parametro dalla dashboard è già sul totale della posizione
-  const hasQuoteDailyChange = liveQuote?.regularMarketChange !== undefined && (liveQuote?.source !== 'scalable' || liveQuote.regularMarketChangePercent !== 0);
-  const numericDailyChange = hasQuoteDailyChange
-    ? liveQuote!.regularMarketChange * totalQuantity
-    : initialDailyChange;
+  const hasQuoteDailyChange = !!shownQuote && shownQuote.regularMarketChange !== undefined && (shownQuote.source !== 'scalable' || shownQuote.regularMarketChangePercent !== 0);
+  // Acquisti e vendite di oggi contano dal loro prezzo, come in panoramica
+  const positionDaily = hasQuoteDailyChange ? positionDailyChange(countedTransactions, shownQuote!) : null;
+  const numericDailyChange = positionDaily ? positionDaily.change : initialDailyChange;
+  const positionDailyPercent = positionDaily ? positionDaily.percent : initialDailyChangePercent;
   const numericDailyChangePercent = hasQuoteDailyChange
-    ? liveQuote!.regularMarketChangePercent
+    ? shownQuote!.regularMarketChangePercent
     : initialDailyChangePercent;
 
   const currentValue = totalQuantity * numericCurrentPrice;
@@ -342,7 +348,7 @@ export const AssetDetailsScreen = () => {
               )}
               {(numericDailyChange !== 0 || numericDailyChangePercent !== 0) && (
                 <MetricChip value={numericDailyChange} size="lg" style={{ marginBottom: 8 }}>
-                  Oggi {formatSignedCurrency(numericDailyChange, currencySymbol)} ({dailyChangeSign}{formatNumber(numericDailyChangePercent)}%)
+                  Oggi {formatSignedCurrency(numericDailyChange, currencySymbol)} ({dailyChangeSign}{formatNumber(positionDailyPercent)}%)
                 </MetricChip>
               )}
             </>
@@ -609,6 +615,7 @@ export const AssetDetailsScreen = () => {
           renderItem={({ item }) => {
             const isSell = item.type === 'SELL';
             const otherDeposit = transactionsOfSyncedDeposit([item], syncedPortfolioId).length === 0;
+            const isTransfer = !otherDeposit && !countedTransactions.includes(item);
             const txInvested = item.quantity * item.purchasePrice;
             const txCurrent = item.quantity * numericCurrentPrice;
             const txPL = txCurrent - txInvested;
@@ -650,6 +657,7 @@ export const AssetDetailsScreen = () => {
                     {isSell ? 'Vendita: ' : ''}{formatQuantity(item.quantity)} {Number(item.quantity) === 1 ? 'quota' : 'quote'} a {currencySymbol}{formatNumber(item.purchasePrice)}
                   </Text>
                   {otherDeposit && <Text style={styles.otherDeposit}>Altro deposito Scalable: non conteggiato</Text>}
+                  {isTransfer && <Text style={styles.otherDeposit}>Passaggio di conto: non conteggiato</Text>}
                   {((item.fee ?? 0) > 0 || (item.taxes ?? 0) > 0) && (
                     <Text style={{ color: colors.textSecondary, fontSize: 12, marginTop: 2 }}>
                       {[
@@ -661,7 +669,7 @@ export const AssetDetailsScreen = () => {
                 </View>
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                   <View style={{ flexDirection: 'column', alignItems: 'flex-end' }}>
-                    {isSell || otherDeposit ? (
+                    {isSell || otherDeposit || isTransfer ? (
                       <Text style={[styles.transactionPrice, { color: colors.textSecondary }]}>{currencySymbol}{formatNumber(txInvested)}</Text>
                     ) : (
                       <>

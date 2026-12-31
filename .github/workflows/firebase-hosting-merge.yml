@@ -39,7 +39,7 @@ jobs:
           channelId: live
           projectId: ${{ secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
           # Stessa versione della devDependency: senza, l'action scarica firebase-tools@latest.
-          firebaseToolsVersion: '15.38.1'
+          firebaseToolsVersion: '16.0.1'
       - name: Avvisa se l'allowlist utenti è vuota
         env:
           ALLOWED_USER_EMAILS: ${{ secrets.ALLOWED_USER_EMAILS }}

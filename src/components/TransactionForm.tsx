@@ -198,15 +198,16 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ mode, symbol, 
   }, [symbol, date, mode, initialDate, applyQuote]);
 
 
-  // Quote possedute alla data della vendita (escludendo la transazione che stai modificando)
+  // Quote possedute in questo portafoglio alla data della vendita (escludendo la transazione che stai modificando)
   const heldAtDate = useMemo(() => {
     const key = symbol.toUpperCase();
     return transactions
       .filter(t => t.id !== initial?.id)
+      .filter(t => (t.portfolioId || 'default') === (portfolioId || 'default'))
       .filter(t => t.symbol.toUpperCase() === key || (t.isin && t.isin.toUpperCase() === key) || (initial?.isin && t.isin === initial.isin))
       .filter(t => t.date.slice(0, 10) <= date)
       .reduce((sum, t) => sum + ((t.type || 'BUY') === 'SELL' ? -1 : 1) * Number(t.quantity), 0);
-  }, [transactions, symbol, date, initial]);
+  }, [transactions, symbol, date, initial, portfolioId]);
 
   const qtyValue = parseLocalNumber(quantity);
   const priceValue = parseLocalNumber(price);
@@ -454,7 +455,7 @@ export const TransactionForm: React.FC<TransactionFormProps> = ({ mode, symbol, 
         {field('quantity', 'Quantità', quantity, v => { setQuantity(v); setSellWarningAccepted(false); }, { placeholder: 'es. 10 oppure 0,5' })}
         {sellsTooMuch && (
           <Text style={styles.warningText} accessibilityLiveRegion="polite">
-            Alla data scelta risultano {formatQuantity(Math.max(0, heldAtDate))} quote: vendendone di più lo zainetto fiscale non potrà calcolare questa vendita. Controlla gli acquisti registrati.
+            Alla data scelta risultano {formatQuantity(Math.max(0, heldAtDate))} quote in questo portafoglio: vendendone di più lo zainetto fiscale non potrà calcolare questa vendita. Controlla gli acquisti registrati.
           </Text>
         )}
 

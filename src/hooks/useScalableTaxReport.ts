@@ -1,18 +1,18 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../config/firebase';
-import { BrokerTaxReport, ScalableTaxReport, Transaction, TaxOptimizationTip } from '../types';
+import { BrokerTaxReport, ScalableTaxReport, Transaction } from '../types';
 import { fetchScalableTaxReport } from '../services/scalableMcp';
-import { computeTaxReportsByBroker, generateTaxOptimizationTips, TaxAssetMeta } from '../utils/taxLossTracker';
+import { withoutAccountTransfers } from '../utils/accountTransfers';
+import { computeTaxReportsByBroker, TaxAssetMeta } from '../utils/taxLossTracker';
 
 export interface UseScalableTaxReportResult {
-  /** Uno zainetto per intermediario, calcolato dalle transazioni */
+  /** Uno zainetto per intermediario (quelli a mano, uno per portafoglio), calcolato dalle transazioni */
   brokers: BrokerTaxReport[];
   /** Zainetto Scalable (per la schermata dell'integrazione) */
   taxReport: ScalableTaxReport | null;
   /** Dato ufficiale comunicato da Scalable, se il broker lo espone: fa fede rispetto alla stima */
   officialScalable: ScalableTaxReport | null;
-  tips: TaxOptimizationTip[];
   loading: boolean;
   refreshing: boolean;
   refreshError: string | null;
@@ -22,7 +22,7 @@ export interface UseScalableTaxReportResult {
 export const useScalableTaxReport = (
   userId: string | undefined,
   transactions: Transaction[] = [],
-  options: { transactionsLoading?: boolean; assetMeta?: Record<string, TaxAssetMeta> } = {}
+  options: { transactionsLoading?: boolean; assetMeta?: Record<string, TaxAssetMeta>; portfolioNames?: Record<string, string> } = {}
 ): UseScalableTaxReportResult => {
   const [brokerReport, setBrokerReport] = useState<ScalableTaxReport | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState<boolean>(true);
@@ -69,17 +69,19 @@ export const useScalableTaxReport = (
   }, [userId]);
 
   const assetMeta = options.assetMeta;
-  const brokers = useMemo(() => computeTaxReportsByBroker(transactions, assetMeta ?? {}), [transactions, assetMeta]);
+  const portfolioNames = options.portfolioNames;
+  const brokers = useMemo(
+    () => computeTaxReportsByBroker(withoutAccountTransfers(transactions), assetMeta ?? {}, undefined, portfolioNames),
+    [transactions, assetMeta, portfolioNames]
+  );
   // Solo un dato che arriva davvero dal broker conta come ufficiale; i vecchi calcoli del server no
   const officialScalable = brokerReport && brokerReport.source === 'mcp' ? brokerReport : null;
   const scalable = brokers.find(b => b.brokerId === 'scalable')?.report ?? null;
-  const tips = useMemo(() => generateTaxOptimizationTips(scalable ?? brokers[0]?.report ?? null), [scalable, brokers]);
 
   return {
     brokers,
     taxReport: scalable,
     officialScalable,
-    tips,
     loading: snapshotLoading || !!options.transactionsLoading,
     refreshing,
     refreshError,

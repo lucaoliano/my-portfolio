@@ -3,7 +3,8 @@ import { View, Text, StyleSheet, TouchableOpacity, LayoutChangeEvent } from 'rea
 import Svg, { Path, Line } from 'react-native-svg';
 import { useAppTheme } from '../theme/ThemeContext';
 import { ThemeColors } from '../theme/colors';
-import { formatDate, formatNumber, formatSignedCurrency } from '../utils/formatters';
+import { formatDate, formatNumber, formatSignedCurrency, whenWithPreposition } from '../utils/formatters';
+import { periodStart } from '../utils/periodPerformance';
 import { HistoryPoint } from '../hooks/usePortfolioHistory';
 
 export type TimeframeKey = '1G' | '1S' | '1M' | 'YTD' | '1A' | 'MAX';
@@ -31,6 +32,10 @@ interface PortfolioTrendChartProps {
   live: LiveHistoryPoint | null;
   range: TimeframeKey;
   onChangeRange: (range: TimeframeKey) => void;
+  /** Guadagno già incassato con le vendite fino a un punto dello storico */
+  realizedAt?: (point: HistoryPoint) => number;
+  /** Lo stesso, fino ad adesso */
+  realizedNow?: number;
   /** Variazione giornaliera in euro per la vista 1G */
   dailyChange?: number | null;
   hasDailyData?: boolean;
@@ -46,21 +51,14 @@ const daysAgoKey = (days: number) => {
   return dateKey(d);
 };
 
-const ytdStartKey = () => `${new Date().getFullYear() - 1}-12-31`;
+/** Giorni di scarto ammessi tra l'inizio del periodo e il punto di partenza (weekend, festivi) */
+const MAX_START_GAP_DAYS = 7;
 
-const rangeFromDate = (key: TimeframeKey): string | null => {
-  switch (key) {
-    case '1G': return daysAgoKey(1);
-    case '1S': return daysAgoKey(7);
-    case '1M': return daysAgoKey(30);
-    case 'YTD': return ytdStartKey();
-    case '1A': return daysAgoKey(365);
-    case 'MAX': return null;
-  }
-};
+const daysBetween = (from: string, to: string) =>
+  Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 86400000);
 
 /**
- * Andamento del guadagno (valore meno capitale versato): i versamenti del PAC non sembrano rendimento,
+ * Andamento del guadagno (valore meno costo, più quanto incassato con le vendite): i versamenti del PAC non sembrano rendimento,
  * quindi verde e rosso tornano a voler dire guadagno e perdita, come nel resto dell'app.
  */
 export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({
@@ -68,6 +66,8 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({
   live,
   range,
   onChangeRange,
+  realizedAt,
+  realizedNow = 0,
   dailyChange = null,
   hasDailyData = false,
   dailyLabel = 'Oggi',
@@ -81,19 +81,20 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({
     const today = dateKey(new Date());
     const past = points.filter(p => p.date !== today);
     const stored = points.find(p => p.date === today);
+    const gainOf = (p: HistoryPoint) => p.invested - p.costBasis + (realizedAt?.(p) ?? 0);
     const todayPoint = live
-      ? { date: today, gain: live.invested - live.costBasis, costBasis: live.costBasis, complete: true, backfilled: false }
+      ? { date: today, gain: live.invested - live.costBasis + realizedNow, costBasis: live.costBasis, complete: true, backfilled: false }
       : stored
-        ? { date: today, gain: stored.invested - stored.costBasis, costBasis: stored.costBasis, complete: stored.complete, backfilled: false }
+        ? { date: today, gain: gainOf(stored), costBasis: stored.costBasis, complete: stored.complete, backfilled: false }
         : null;
-    const mapped = past.map(p => ({ date: p.date, gain: p.invested - p.costBasis, costBasis: p.costBasis, complete: p.complete, backfilled: !!p.backfilled }));
+    const mapped = past.map(p => ({ date: p.date, gain: gainOf(p), costBasis: p.costBasis, complete: p.complete, backfilled: !!p.backfilled }));
     return todayPoint ? [...mapped, todayPoint] : mapped;
-  }, [points, live]);
+  }, [points, live, realizedAt, realizedNow]);
 
   const series = useMemo(() => {
     if (range === '1G') {
       if (live && hasDailyData && dailyChange !== null) {
-        const todayGain = live.invested - live.costBasis;
+        const todayGain = live.invested - live.costBasis + realizedNow;
         return [
           { date: daysAgoKey(1), gain: todayGain - dailyChange, costBasis: live.costBasis, complete: true, backfilled: false },
           { date: dateKey(new Date()), gain: todayGain, costBasis: live.costBasis, complete: true, backfilled: false },
@@ -101,9 +102,14 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({
       }
       return allPoints.length >= 2 ? allPoints.slice(-2) : [];
     }
-    const from = rangeFromDate(range);
-    return allPoints.filter(p => !from || p.date >= from);
-  }, [allPoints, range, live, hasDailyData, dailyChange]);
+    if (range === 'MAX') return allPoints;
+    // Stesso inizio della riga del rendimento: si parte dall'ultima chiusura fino a quel giorno,
+    // altrimenti di weekend o festivo si perderebbe il primo movimento del periodo
+    const from = periodStart(range);
+    const inRange = allPoints.filter(p => p.date > from);
+    const base = allPoints.filter(p => p.date <= from).pop();
+    return base && daysBetween(base.date, from) <= MAX_START_GAP_DAYS ? [base, ...inRange] : inRange;
+  }, [allPoints, range, live, realizedNow, hasDailyData, dailyChange]);
 
   const onLayout = (e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width);
 
@@ -111,7 +117,10 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({
   const last = series[series.length - 1];
   const delta = first && last ? last.gain - first.gain : 0;
   const tone = delta >= 0 ? colors.positive : colors.negative;
-  const rangeLabel = RANGES.find(r => r.key === range)!.label;
+  // Storico più corto del periodo scelto: si dice da quale giorno parte davvero il confronto
+  const startsLate = range !== '1G' && range !== 'MAX' && !!first
+    && daysBetween(periodStart(range), first.date) > MAX_START_GAP_DAYS;
+  const rangeLabel = startsLate ? whenWithPreposition('a', formatDate(first.date)) : `a ${RANGES.find(r => r.key === range)!.label}`;
   const hasIncomplete = series.some(p => !p.complete);
   const hasBackfill = series.some(p => p.backfilled);
 
@@ -129,9 +138,12 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({
     }
     const span = max - min;
     const toY = (v: number) => PAD + (1 - (v - min) / span) * (CHART_HEIGHT - PAD * 2);
+    // Distanza in giorni, non per numero di punti: lo storico oltre un anno ha un punto a settimana
+    const start = series[0].date;
+    const totalDays = Math.max(1, daysBetween(start, series[series.length - 1].date));
     const path = series
       .map((p, i) => {
-        const x = (i / (series.length - 1)) * width;
+        const x = (daysBetween(start, p.date) / totalDays) * width;
         return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${toY(p.gain).toFixed(1)}`;
       })
       .join(' ');
@@ -171,7 +183,7 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({
           accessibilityLabel={
             range === '1G'
               ? `${dailyLabel}: ${formatSignedCurrency(delta)}`
-              : `Guadagno ${delta >= 0 ? 'aumentato' : 'diminuito'} di ${formatNumber(Math.abs(delta))} euro ${range === 'MAX' ? `dall'inizio (${formatDate(first.date)})` : `rispetto a ${rangeLabel}`}, versamenti esclusi`
+              : `Guadagno ${delta >= 0 ? 'aumentato' : 'diminuito'} di ${formatNumber(Math.abs(delta))} euro ${range === 'MAX' ? `dall'inizio (${formatDate(first.date)})` : `rispetto ${rangeLabel}`}, versamenti esclusi`
           }
         >
           <Text style={{ color: tone, fontWeight: '700' }}>{formatSignedCurrency(delta)}</Text>
@@ -182,7 +194,7 @@ export const PortfolioTrendChart: React.FC<PortfolioTrendChartProps> = ({
               ? ` dal ${formatDate(first.date)}, primo giorno dello storico, quando il guadagno era già di ${formatSignedCurrency(first.gain)}`
               : range === 'MAX'
                 ? ` di guadagno dall'inizio (${formatDate(first.date)})`
-                : ` di guadagno rispetto a ${rangeLabel}`}
+                : ` di guadagno rispetto ${rangeLabel}`}
           {range !== '1G' ? ' · versamenti esclusi' : ''}
           {range !== '1G' && hasBackfill ? ' · giorni passati ricostruiti dai prezzi di chiusura' : ''}
           {range !== '1G' && hasIncomplete ? ' · alcuni giorni con dati incompleti' : ''}

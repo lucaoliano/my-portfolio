@@ -12,18 +12,22 @@ export interface PositionSummary {
   totalInvestedEur: number | null;
 }
 
-/**
- * Posizione aperta con il **costo medio ponderato** (come Scalable e come il calcolo fiscale italiano):
- * una vendita riduce quantità e costo in proporzione, senza cambiare il prezzo medio.
- */
-export const calculatePosition = (transactions: Transaction[]): PositionSummary => {
-  const sortedTx = [...transactions].sort((a, b) => {
+/** Ordine di calcolo della posizione: per giorno e, nello stesso giorno, prima gli acquisti */
+export const sortForPosition = (transactions: Transaction[]): Transaction[] =>
+  [...transactions].sort((a, b) => {
     const byDate = a.date.slice(0, 10).localeCompare(b.date.slice(0, 10));
     if (byDate !== 0) return byDate;
     if ((a.type || 'BUY') === 'BUY' && b.type === 'SELL') return -1;
     if (a.type === 'SELL' && (b.type || 'BUY') === 'BUY') return 1;
     return a.date.localeCompare(b.date);
   });
+
+/**
+ * Posizione aperta con il **costo medio ponderato** (come Scalable e come il calcolo fiscale italiano):
+ * una vendita riduce quantità e costo in proporzione, senza cambiare il prezzo medio.
+ */
+export const calculatePosition = (transactions: Transaction[]): PositionSummary => {
+  const sortedTx = sortForPosition(transactions);
 
   let quantity = 0;
   let cost = 0;
@@ -63,6 +67,40 @@ export const calculateFifo = calculatePosition;
 const isDailyChangeReliable = (quote: YahooQuote | undefined): boolean =>
   !!quote && quote.hasDailyChange === true;
 
+/** Giorno di borsa a cui si riferisce la quotazione; senza ora di mercato, oggi */
+const quoteDay = (marketTime?: string): string => {
+  const parsed = marketTime ? new Date(marketTime) : new Date();
+  const d = isNaN(parsed.getTime()) ? new Date() : parsed;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/**
+ * Variazione della posizione nel giorno della quotazione. Le quote già possedute partono dalla chiusura precedente,
+ * quelle comprate in giornata dal prezzo pagato, quelle vendute si fermano al prezzo di vendita.
+ */
+export const positionDailyChange = (
+  transactions: Transaction[],
+  quote: Pick<YahooQuote, 'regularMarketPrice' | 'regularMarketChange' | 'regularMarketChangePercent' | 'marketTime'>
+): { change: number; percent: number; base: number } => {
+  const day = quoteDay(quote.marketTime);
+  const dayOf = (t: Transaction) => t.date.slice(0, 10);
+  const price = quote.regularMarketPrice;
+  const perShare = quote.regularMarketChange || 0;
+  const closing = calculatePosition(transactions.filter(t => dayOf(t) <= day)).totalQuantity;
+  const flows = transactions.filter(t => dayOf(t) === day);
+  if (flows.length === 0) {
+    const change = closing * perShare;
+    return { change, percent: quote.regularMarketChangePercent || 0, base: closing * price - change };
+  }
+  const opening = calculatePosition(transactions.filter(t => dayOf(t) < day)).totalQuantity;
+  const amount = (type: 'BUY' | 'SELL') => flows
+    .filter(t => (t.type || 'BUY') === type)
+    .reduce((sum, t) => sum + (Number(t.quantity) || 0) * (Number(t.purchasePrice) || 0), 0);
+  const base = opening * (price - perShare) + amount('BUY');
+  const change = closing * price + amount('SELL') - base;
+  return { change, percent: base > 0 ? (change / base) * 100 : 0, base };
+};
+
 /** Tassi di conversione verso l'euro: 1 unità di valuta = rate EUR. */
 export type FxRates = Record<string, number>;
 
@@ -92,14 +130,50 @@ const resolveCurrency = (txList: Transaction[], quote: YahooQuote | undefined): 
 const rateFor = (currency: string, fxRates: FxRates): number | null =>
   currency === BASE_CURRENCY ? 1 : (fxRates[currency] ?? null);
 
-/** Converte i prezzi delle transazioni in euro per l'XIRR di insiemi con valute miste. */
-const toBaseCurrency = (txs: Transaction[], rate: number): Transaction[] =>
-  rate === 1 ? txs : txs.map(t => ({ ...t, purchasePrice: (Number(t.purchasePrice) || 0) * rate }));
+/** true se ogni transazione è nella valuta della posizione e ha il cambio del suo giorno */
+const hasTradeDayRates = (txs: Transaction[], currency: string): boolean =>
+  txs.every(t => t.currency?.toUpperCase() === currency && !!t.fxRate && t.fxRate > 0);
+
+/**
+ * Transazioni in euro per l'XIRR di insiemi con valute miste: al cambio del giorno di ciascuna, così l'effetto
+ * cambio conta; se ne manca uno, quello attuale su tutte. null = nessun cambio disponibile.
+ */
+const toBaseCurrency = (txs: Transaction[], currency: string, rate: number | null): Transaction[] | null => {
+  if (currency === BASE_CURRENCY) return txs;
+  const tradeDay = hasTradeDayRates(txs, currency);
+  if (!tradeDay && rate === null) return null;
+  return txs.map(t => ({ ...t, purchasePrice: (Number(t.purchasePrice) || 0) * (tradeDay ? t.fxRate! : rate!) }));
+};
+
+/**
+ * Quotazione espressa in un'altra valuta: un titolo comprato in euro può avere il prezzo in dollari.
+ * null = manca il cambio, quindi il prezzo non è utilizzabile.
+ */
+export const quoteInCurrency = <T extends { currency: string; regularMarketPrice: number; regularMarketChange: number }>(
+  quote: T,
+  currency: string,
+  fxRates: FxRates
+): T | null => {
+  const from = (quote.currency || currency).toUpperCase();
+  const to = currency.toUpperCase();
+  if (from === to) return quote;
+  const fromRate = rateFor(from, fxRates);
+  const toRate = rateFor(to, fxRates);
+  if (!fromRate || !toRate) return null;
+  const k = fromRate / toRate;
+  return { ...quote, currency: to, regularMarketPrice: quote.regularMarketPrice * k, regularMarketChange: (quote.regularMarketChange || 0) * k };
+};
 
 interface PositionValuation {
   asset: AggregatedAsset;
   /** null = cambio non disponibile: la posizione resta fuori dai totali in euro */
   rate: number | null;
+  /** Valore su cui si misura la variazione di oggi; senza variazione, il valore attuale */
+  dailyBase: number;
+  /** Costo in euro: al cambio degli acquisti se noto, altrimenti a quello attuale; null senza cambio */
+  costInBase: number | null;
+  /** Transazioni in euro per l'XIRR; null senza cambio */
+  flowsInBase: Transaction[] | null;
 }
 
 const valuePosition = (
@@ -113,9 +187,10 @@ const valuePosition = (
 ): PositionValuation => {
   const { totalQuantity, totalInvested, averagePrice, totalInvestedEur } = calculatePosition(txList);
   const isin = txList.find(t => t.isin)?.isin;
-  const quote = quotes[symbol] || (isin ? quotes[isin] : undefined);
+  const rawQuote = quotes[symbol] || (isin ? quotes[isin] : undefined);
   const latestNamedTx = [...txList].reverse().find(t => t.name);
-  const currency = resolveCurrency(txList, quote);
+  const currency = resolveCurrency(txList, rawQuote);
+  const quote = rawQuote ? quoteInCurrency(rawQuote, currency, fxRates) ?? undefined : undefined;
   const rate = rateFor(currency, fxRates);
 
   const hasPrice = !!quote?.regularMarketPrice && quote.regularMarketPrice > 0;
@@ -126,13 +201,22 @@ const valuePosition = (
   const currentTotalValue = totalQuantity * currentPrice;
   const profitOrLoss = currentTotalValue - totalInvested;
 
+  const daily = hasDailyChange ? positionDailyChange(txList, quote!) : null;
+
   const xirr = calculateTransactionsXIRR(txList, currentTotalValue);
+
+  // Senza prezzo la posizione vale il suo costo: anche in euro, senza un finto effetto cambio
+  const useTradeDayCost = currency !== BASE_CURRENCY && hasPrice && totalInvestedEur !== null
+    && hasTradeDayRates(txList.filter(t => (t.type || 'BUY') === 'BUY'), currency);
 
   return {
     rate,
+    costInBase: useTradeDayCost ? totalInvestedEur : rate !== null ? totalInvested * rate : null,
+    flowsInBase: toBaseCurrency(txList, currency, rate),
+    dailyBase: daily ? daily.base : currentTotalValue,
     asset: {
       symbol,
-      name: latestNamedTx?.name || quote?.longName || quote?.shortName || symbol,
+      name: latestNamedTx?.name || rawQuote?.longName || rawQuote?.shortName || symbol,
       totalQuantity,
       averagePrice,
       totalInvested,
@@ -140,8 +224,8 @@ const valuePosition = (
       currentTotalValue,
       profitOrLoss,
       profitOrLossPercent: totalInvested > 0 ? (profitOrLoss / totalInvested) * 100 : 0,
-      dailyChange: hasDailyChange ? totalQuantity * (quote!.regularMarketChange || 0) : 0,
-      dailyChangePercent: hasDailyChange ? quote!.regularMarketChangePercent || 0 : 0,
+      dailyChange: daily?.change ?? 0,
+      dailyChangePercent: daily?.percent ?? 0,
       currency,
       category: assetCategories[symbol] || (isin ? assetCategories[isin] : undefined) || 'Altro',
       annualizedReturn: xirr.annualizedPercent,
@@ -280,12 +364,21 @@ export const calculatePortfolioAggregation = (
   Object.values(groupsMap).forEach(g => {
     const groupAssetsMap = groupTxs[g.groupName] || {};
     const groupXirrTxs: Transaction[] = [];
+    let groupDailyBase = 0;
 
     Object.values(groupAssetsMap).forEach(({ symbol, portfolioId, txs: txList }) => {
       const portName = getPortfolioName(portfolioId);
-      const { asset, rate } = valuePosition(symbol, txList, quotes, assetCategories, fxRates, portfolioId, portName);
-      // Posizioni chiuse (tutto venduto): non sono più in portafoglio
-      if (asset.totalQuantity <= 0) return;
+      const { asset, rate, dailyBase, costInBase, flowsInBase } = valuePosition(symbol, txList, quotes, assetCategories, fxRates, portfolioId, portName);
+      // Posizioni chiuse (tutto venduto): fuori dall'elenco, ma il loro risultato conta nel rendimento annuo
+      if (asset.totalQuantity <= 0) {
+        if (flowsInBase) groupXirrTxs.push(...flowsInBase);
+        // Venduta oggi: il movimento fino al prezzo di vendita fa parte della giornata
+        if (rate !== null && asset.hasDailyChange && dailyBase > 0) {
+          g.dailyChange += asset.dailyChange * rate;
+          groupDailyBase += dailyBase * rate;
+        }
+        return;
+      }
       g.assets.push(asset);
       if (asset.isAnnualizedExtrapolated && asset.annualizedReturn !== null) hasExtrapolatedAnnualized = true;
 
@@ -298,17 +391,16 @@ export const calculatePortfolioAggregation = (
       if (!asset.hasPrice) g.missingPriceCount += 1;
       if (asset.hasDailyChange && asset.dailyChangeEstimated) g.dailyEstimated = true;
       if (asset.hasDailyChange) g.dailyCoverage.withData += 1;
-      g.totalInvested += asset.totalInvested * rate;
+      g.totalInvested += costInBase!;
       g.currentTotalValue += asset.currentTotalValue * rate;
       g.dailyChange += asset.dailyChange * rate;
-      groupXirrTxs.push(...toBaseCurrency(txList, rate));
+      groupDailyBase += dailyBase * rate;
+      groupXirrTxs.push(...flowsInBase!);
     });
 
     g.profitOrLoss = g.currentTotalValue - g.totalInvested;
     g.profitOrLossPercent = g.totalInvested > 0 ? (g.profitOrLoss / g.totalInvested) * 100 : 0;
-    g.dailyChangePercent = g.currentTotalValue - g.dailyChange > 0
-      ? (g.dailyChange / (g.currentTotalValue - g.dailyChange)) * 100
-      : 0;
+    g.dailyChangePercent = groupDailyBase > 0 ? (g.dailyChange / groupDailyBase) * 100 : 0;
 
     const groupXirr = calculateTransactionsXIRR(groupXirrTxs, g.currentTotalValue);
     g.annualizedReturn = groupXirr.annualizedPercent;
@@ -327,6 +419,7 @@ export const calculatePortfolioAggregation = (
   let globalInvested = 0;
   let globalTotalValue = 0;
   let globalDailyChange = 0;
+  let globalDailyBase = 0;
   const missingPriceSymbols: string[] = [];
   const fxMissingSymbols: string[] = [];
   const globalAssets: AggregatedAsset[] = [];
@@ -336,8 +429,15 @@ export const calculatePortfolioAggregation = (
 
   Object.values(globalTxs).forEach(({ symbol, portfolioId, txs: txList }) => {
     const portName = getPortfolioName(portfolioId);
-    const { asset, rate } = valuePosition(symbol, txList, quotes, assetCategories, fxRates, portfolioId, portName);
-    if (asset.totalQuantity <= 0) return;
+    const { asset, rate, dailyBase, costInBase, flowsInBase } = valuePosition(symbol, txList, quotes, assetCategories, fxRates, portfolioId, portName);
+    if (asset.totalQuantity <= 0) {
+      if (flowsInBase) globalXirrTxs.push(...flowsInBase);
+      if (rate !== null && asset.hasDailyChange && dailyBase > 0) {
+        globalDailyChange += asset.dailyChange * rate;
+        globalDailyBase += dailyBase * rate;
+      }
+      return;
+    }
 
     globalDailyCoverage.total += 1;
     if (rate === null) {
@@ -348,19 +448,22 @@ export const calculatePortfolioAggregation = (
     if (asset.hasDailyChange && asset.dailyChangeEstimated) globalDailyEstimated = true;
     if (asset.hasDailyChange) globalDailyCoverage.withData += 1;
 
-    globalInvested += asset.totalInvested * rate;
+    const cost = costInBase!;
+    globalInvested += cost;
     globalTotalValue += asset.currentTotalValue * rate;
     globalDailyChange += asset.dailyChange * rate;
-    globalXirrTxs.push(...toBaseCurrency(txList, rate));
+    globalDailyBase += dailyBase * rate;
+    globalXirrTxs.push(...flowsInBase!);
 
     // Per l'analisi di salute servono valori confrontabili: tutto in euro
     globalAssets.push({
       ...asset,
-      averagePrice: asset.averagePrice * rate,
-      totalInvested: asset.totalInvested * rate,
+      averagePrice: cost / asset.totalQuantity,
+      totalInvested: cost,
       currentPrice: asset.currentPrice * rate,
       currentTotalValue: asset.currentTotalValue * rate,
-      profitOrLoss: asset.profitOrLoss * rate,
+      profitOrLoss: asset.currentTotalValue * rate - cost,
+      profitOrLossPercent: cost > 0 ? ((asset.currentTotalValue * rate - cost) / cost) * 100 : 0,
       dailyChange: asset.dailyChange * rate,
       currency: BASE_CURRENCY,
     });
@@ -368,9 +471,7 @@ export const calculatePortfolioAggregation = (
 
   const globalPL = globalTotalValue - globalInvested;
   const globalPLPercent = globalInvested > 0 ? (globalPL / globalInvested) * 100 : 0;
-  const globalDailyChangePercent = globalTotalValue - globalDailyChange > 0
-    ? (globalDailyChange / (globalTotalValue - globalDailyChange)) * 100
-    : 0;
+  const globalDailyChangePercent = globalDailyBase > 0 ? (globalDailyChange / globalDailyBase) * 100 : 0;
 
   const globalXirr = calculateTransactionsXIRR(globalXirrTxs, globalTotalValue);
   if (globalXirr.isExtrapolated && globalXirr.annualizedPercent !== null) hasExtrapolatedAnnualized = true;

@@ -231,26 +231,57 @@ export function computeTaxReportFromTransactions(
   };
 }
 
+export interface TaxAccount {
+  /** 'scalable' oppure 'manual:{portafoglio}' */
+  id: string;
+  brokerId: BrokerTaxReport['brokerId'];
+  label: string;
+  /** Nome breve per il selettore */
+  shortLabel: string;
+  transactions: Transaction[];
+}
+
 /**
- * Un zainetto per intermediario: le transazioni Scalable da una parte, quelle inserite a mano dall'altra.
- * Nel regime amministrato le minusvalenze non passano da un broker all'altro.
+ * Transazioni divise per conto fiscale. Il conto Scalable è uno solo, quindi i suoi movimenti restano insieme ovunque
+ * siano stati spostati; quelli inseriti a mano si dividono per portafoglio (es. il proprio e quello di un familiare).
  */
+export function splitByTaxAccount(transactions: Transaction[], portfolioNames: Record<string, string> = {}): TaxAccount[] {
+  const accounts: TaxAccount[] = [];
+  const scalable = transactions.filter(t => brokerOf(t) === 'scalable');
+  if (scalable.length > 0) {
+    accounts.push({ id: 'scalable', brokerId: 'scalable', label: 'Scalable Capital', shortLabel: 'Scalable', transactions: scalable });
+  }
+
+  const manual = new Map<string, Transaction[]>();
+  transactions.filter(t => brokerOf(t) === 'manual').forEach(t => {
+    const key = t.portfolioId || 'default';
+    manual.set(key, [...(manual.get(key) ?? []), t]);
+  });
+  const nameOf = (id: string) => portfolioNames[id] || (id === 'default' ? 'Principale' : 'Altro portafoglio');
+  const onlyDefault = manual.size === 1 && manual.has('default');
+  Array.from(manual.entries())
+    .sort(([a], [b]) => Number(b === 'default') - Number(a === 'default') || nameOf(a).localeCompare(nameOf(b)))
+    .forEach(([id, txs]) => accounts.push({
+      id: `manual:${id}`,
+      brokerId: 'manual',
+      label: onlyDefault ? 'Transazioni inserite a mano' : `${nameOf(id)}, transazioni inserite a mano`,
+      shortLabel: onlyDefault ? 'Inserite a mano' : nameOf(id),
+      transactions: txs,
+    }));
+  return accounts;
+}
+
+/** Uno zainetto per conto: le minusvalenze non passano da un broker all'altro, né da una persona all'altra. */
 export function computeTaxReportsByBroker(
   transactions: Transaction[],
   assetMeta: Record<string, TaxAssetMeta> = {},
-  currentYear = new Date().getFullYear()
+  currentYear = new Date().getFullYear(),
+  portfolioNames: Record<string, string> = {}
 ): BrokerTaxReport[] {
-  const labels: Record<BrokerTaxReport['brokerId'], string> = {
-    scalable: 'Scalable Capital',
-    manual: 'Transazioni inserite a mano',
-  };
-  return (['scalable', 'manual'] as const)
-    .map(brokerId => {
-      const txs = transactions.filter(t => brokerOf(t) === brokerId);
-      if (txs.length === 0) return null;
-      return { brokerId, label: labels[brokerId], report: computeTaxReportFromTransactions(txs, currentYear, assetMeta) };
-    })
-    .filter((r): r is BrokerTaxReport => r !== null);
+  return splitByTaxAccount(transactions, portfolioNames).map(({ transactions: txs, ...account }) => ({
+    ...account,
+    report: computeTaxReportFromTransactions(txs, currentYear, assetMeta),
+  }));
 }
 
 /**

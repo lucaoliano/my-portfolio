@@ -141,6 +141,13 @@ const openSymbolsOf = (txs: Transaction[]): Set<string> => {
   return openSymbols;
 };
 
+/** Titoli con una vendita di oggi: anche se chiusi, serve la chiusura di ieri per la variazione della giornata */
+const soldTodaySymbols = (txs: Transaction[]): string[] => {
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return txs.filter(t => t.type === 'SELL' && t.date.slice(0, 10) === today).map(t => t.symbol);
+};
+
 /**
  * I soli prezzi salvati, senza chiamate di rete. null se non bastano per un totale corretto:
  * manca un titolo aperto, oppure servirebbe un cambio (che non è salvato).
@@ -212,7 +219,7 @@ export const usePortfolioQuotes = (
       didFetchDuringDeferRef.current = true;
     }
     const txs = transactionsRef.current;
-    const openSymbols = openSymbolsOf(txs);
+    const openSymbols = new Set([...openSymbolsOf(txs), ...soldTodaySymbols(txs)]);
     const uniqueSymbols = Array.from(openSymbols);
 
     if (uniqueSymbols.length === 0) {
@@ -242,7 +249,7 @@ export const usePortfolioQuotes = (
       // Valute estere da convertire in euro (le transazioni Scalable sono già in euro)
       const foreignCurrencies = Array.from(new Set(
         txs
-          .filter(t => openSymbols.has(t.symbol) && t.source !== 'scalable_mcp' && t.currency && t.currency.toUpperCase() !== 'EUR')
+          .filter(t => (openSymbols.has(t.symbol) || !t.fxRate) && t.source !== 'scalable_mcp' && t.currency && t.currency.toUpperCase() !== 'EUR')
           .map(t => t.currency!.toUpperCase())
       ));
       const fxSymbols = foreignCurrencies.map(c => `${c}EUR=X`);
@@ -331,6 +338,17 @@ export const usePortfolioQuotes = (
             };
           }
         }
+      }
+
+      // Prezzi in una valuta diversa da quella degli acquisti (es. comprato in euro, quotato in dollari)
+      const quoteCurrencies = Array.from(new Set(uniqueSymbols.map(s => (next[s]?.currency || 'EUR').toUpperCase())))
+        .filter(c => c !== 'EUR' && !rates[c]);
+      if (quoteCurrencies.length > 0) {
+        const extra = await getQuotesDetailed(quoteCurrencies.map(c => `${c}EUR=X`)).catch(() => null);
+        extra?.quotes.forEach(q => {
+          const fx = /^([A-Z]{3})EUR=X$/.exec(q.symbol);
+          if (fx && q.regularMarketPrice > 0) rates[fx[1]] = q.regularMarketPrice;
+        });
       }
 
       const yahooFailed = quotesResult.yahooFailed || (symbolsToFetch.length > 0 && yahooQuotes.length === 0 && Object.keys(scalableQuotes).length === 0);

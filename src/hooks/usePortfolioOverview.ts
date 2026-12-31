@@ -11,6 +11,7 @@ import { calculatePortfolioAggregation } from '../utils/portfolioAggregator';
 import { calculatePortfolioHealthCheck } from '../utils/portfolioHealthCheck';
 import { ScalableInterestPlanId } from '../utils/cashInterest';
 import { transactionsOfSyncedDeposit } from '../utils/scalableDeposit';
+import { withoutAccountTransfers } from '../utils/accountTransfers';
 
 /**
  * Dati del portafoglio condivisi da dashboard e "Salute del portafoglio":
@@ -32,10 +33,11 @@ export const usePortfolioOverview = (
   const { config: scalableConfig, loading: scalableConfigLoading } = useScalableConfig(userId);
   const { plans: scalableSavingsPlans } = useScalableSavingsPlans(userId);
   const syncedPortfolioId = options?.allDeposits ? undefined : scalableConfig?.syncedPortfolioId;
-  const transactions = useMemo(
+  const depositTransactions = useMemo(
     () => transactionsOfSyncedDeposit(storedTransactions, syncedPortfolioId),
     [storedTransactions, syncedPortfolioId]
   );
+  const transactions = useMemo(() => withoutAccountTransfers(depositTransactions), [depositTransactions]);
   // Finché la configurazione non c'è non si sa quale deposito mostrare: niente totali provvisori sbagliati
   const transactionsPending = txLoading || scalableConfigLoading;
   const quotesState = usePortfolioQuotes(
@@ -84,11 +86,18 @@ export const usePortfolioOverview = (
     return filteredTransactions.some(t => openSymbols.has(t.symbol) && t.source !== 'scalable_mcp');
   }, [allAssets, filteredTransactions]);
 
+  // I totali ufficiali sono dell'intero deposito: non valgono se una sua parte è in un altro portafoglio
+  const depositIsSplit = useMemo(
+    () => isFiltered && transactions.some(t => t.source === 'scalable_mcp' && (t.portfolioId || 'default') !== selectedPortfolioId),
+    [isFiltered, transactions, selectedPortfolioId]
+  );
+
   const useNativeScalableTotals = Boolean(
     isScalableConnected &&
     isScalablePortfolio &&
     allAssets.length > 0 &&
     !hasNonScalableOpen &&
+    !depositIsSplit &&
     scalableChartDoc?.series &&
     scalableChartDoc.series.length > 0 &&
     (!scalableConfig?.selectedPortfolioId || !scalableChartDoc.portfolioId || scalableChartDoc.portfolioId === scalableConfig.selectedPortfolioId)
@@ -130,6 +139,8 @@ export const usePortfolioOverview = (
 
   return {
     allTransactions: transactions,
+    /** Con anche i passaggi di conto: serve solo a leggere i giorni di storico salvati quando venivano contati */
+    depositTransactions,
     transactions: filteredTransactions,
     settings,
     portfolios,

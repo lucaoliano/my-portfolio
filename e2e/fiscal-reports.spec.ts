@@ -70,6 +70,73 @@ test.describe('Fiscal Reports E2E Tests', () => {
     }
   });
 
+  test('Zainetto diviso per portafoglio: le minusvalenze di due persone non si sommano', async ({ page }) => {
+    await page.evaluate(async () => {
+      const { auth, db, firestore } = (window as any).__FINANCE_UTILS__;
+      const uid = auth.currentUser.uid;
+      const year = new Date().getFullYear();
+      await firestore.setDoc(firestore.doc(db, 'portfolios', uid, 'settings', 'preferences'), {
+        groups: ['Generale'], defaultPortfolioId: 'default',
+        portfolios: [{ id: 'default', name: 'Principale', groups: ['Generale'] }, { id: 'maria', name: 'Maria', groups: ['Generale'] }],
+      });
+      for (const [portfolioId, salePrice] of [['default', 90], ['maria', 70]] as const) {
+        const base = { symbol: 'ENEL.MI', name: 'Enel SpA', quantity: 10, currency: 'EUR', portfolioId, groups: ['Generale'] };
+        const col = firestore.collection(db, 'portfolios', uid, 'transactions');
+        await firestore.addDoc(col, { ...base, type: 'BUY', purchasePrice: 100, date: `${year}-01-10` });
+        await firestore.addDoc(col, { ...base, type: 'SELL', purchasePrice: salePrice, date: `${year}-02-15` });
+      }
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/tax-report');
+    const mine = page.getByRole('tab', { name: /^Principale/ });
+    const hers = page.getByRole('tab', { name: /^Maria/ });
+    await expect(mine).toHaveAttribute('aria-selected', 'true', { timeout: 15000 });
+    await expect(page.getByText('€100,00').first()).toBeVisible();
+    await expect(page.getByText('€400,00')).toHaveCount(0);
+    await hers.click();
+    await expect(hers).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('€300,00').first()).toBeVisible();
+    await expect(page.getByText('€100,00')).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath('zainetto.png') });
+  });
+
+  test('Bollo e IVAFE divisi per portafoglio: ognuno ha il suo tipo di broker', async ({ page }) => {
+    await page.evaluate(async () => {
+      const { auth, db, firestore } = (window as any).__FINANCE_UTILS__;
+      const uid = auth.currentUser.uid;
+      const year = new Date().getFullYear();
+      const settings = (id: string) => firestore.doc(db, 'portfolios', uid, 'settings', id);
+      await firestore.setDoc(settings('preferences'), {
+        groups: ['Generale'], defaultPortfolioId: 'default',
+        portfolios: [{ id: 'default', name: 'Principale', groups: ['Generale'] }, { id: 'maria', name: 'Maria', groups: ['Generale'] }],
+      });
+      // Scelta fatta quando le transazioni a mano erano tutte insieme
+      await firestore.setDoc(settings('wealth_tax'), { regimes: { manual: 'bollo' } });
+      await firestore.setDoc(settings('scalable_quotes'), {
+        'ENEL.MI': { symbol: 'ENEL.MI', shortName: 'Enel', regularMarketPrice: 100, regularMarketChange: 0, regularMarketChangePercent: 0, hasDailyChange: true, currency: 'EUR', updatedAt: new Date().toISOString() },
+      });
+      for (const [portfolioId, quantity] of [['default', 100], ['maria', 50]] as const) {
+        await firestore.addDoc(firestore.collection(db, 'portfolios', uid, 'transactions'), {
+          symbol: 'ENEL.MI', name: 'Enel SpA', type: 'BUY', quantity, purchasePrice: 90, date: `${year - 1}-01-10`, currency: 'EUR', portfolioId, groups: ['Generale'],
+        });
+      }
+    });
+    await page.goto('/wealth-tax');
+    const mine = page.getByRole('radiogroup', { name: /Principale/ });
+    const hers = page.getByRole('radiogroup', { name: /Maria/ });
+    const foreign = { name: 'Broker estero' };
+    const italian = { name: 'Broker italiano' };
+    await expect(mine.getByRole('radio', italian)).toHaveAttribute('aria-checked', 'true', { timeout: 15000 });
+    await expect(hers.getByRole('radio', italian)).toHaveAttribute('aria-checked', 'true');
+
+    await hers.getByRole('radio', foreign).click();
+    // 0,2% di 10.000 € e di 5.000 €
+    await expect(page.getByText('€20,00 trattenuti dai broker · €10,00 da versare tu con la dichiarazione')).toBeVisible();
+    await page.reload();
+    await expect(hers.getByRole('radio', foreign)).toHaveAttribute('aria-checked', 'true', { timeout: 15000 });
+    await expect(mine.getByRole('radio', italian)).toHaveAttribute('aria-checked', 'true');
+  });
+
   test('Schermata Imposta di bollo e IVAFE (/wealth-tax): selezione anno e regime fiscale', async ({ page }) => {
     await page.goto('/wealth-tax');
     await expect(page.getByRole('heading', { name: 'Bollo e IVAFE' })).toBeVisible({ timeout: 15000 });

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { hasChanges, namesCompatible, planScalableReconcile, ExistingTxDoc } from "../src/scalable/reconcile.js";
+import { penceToPounds } from "../src/currency.js";
 import { computePositionMismatches, sameSnapshot } from "../src/scalable/positions.js";
 import type { ScalableHolding, ScalableTransactionPayload } from "../src/scalable/types.js";
 import { transactionsOfSyncedDeposit } from "../../src/utils/scalableDeposit.js";
@@ -151,4 +152,29 @@ test("riferimento posizioni: assente o diverso richiede la sincronizzazione comp
   assert.equal(sameSnapshot({ A: 1 }, { A: 1.00001 }), true);
   assert.equal(sameSnapshot({ A: 1 }, {}), false);
   assert.equal(sameSnapshot({ A: 1 }, { A: 1, B: 2 }), false);
+});
+
+test("titolo in due portafogli: il movimento a mano di un familiare non viene preso per quello Scalable", () => {
+  const same = { symbol: APPLE, isin: APPLE, name: "Apple Inc." };
+  const hers = manual({ id: "hers", ...same, portfolioId: "maria" });
+  const only = plan([item()], [hers]);
+  assert.deepEqual([only.creates.map((c) => c.id), only.updates.length, only.deletes], [["scalable_t1"], 0, []]);
+
+  // Il proprio, inserito a mano nel portafoglio principale, si abbina ancora
+  for (const portfolioId of [undefined, "default"]) {
+    const both = plan([item()], [hers, manual({ id: "mine", ...same, portfolioId })]);
+    assert.deepEqual([both.creates.length, both.updates.map((u) => u.id)], [0, ["mine"]]);
+  }
+  // Un movimento Scalable spostato in un altro portafoglio resta riconosciuto e non si duplica
+  const moved = plan([item()], [manual({ id: "scalable_t1", ...same, source: "scalable_mcp", externalId: "t1", portfolioId: "maria" })]);
+  assert.equal(moved.creates.length, 0);
+});
+
+test("quotazioni in pence convertite in sterline, le altre invariate", () => {
+  assert.deepEqual(
+    penceToPounds({ currency: "GBp", regularMarketPrice: 95, regularMarketChange: 2, regularMarketChangePercent: 2.1 }),
+    { currency: "GBP", regularMarketPrice: 0.95, regularMarketChange: 0.02, regularMarketChangePercent: 2.1 },
+  );
+  const usd = { currency: "USD", regularMarketPrice: 95 };
+  assert.equal(penceToPounds(usd), usd);
 });

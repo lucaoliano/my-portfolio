@@ -63,6 +63,7 @@ import { useScalableConfig } from '../hooks/useScalableConfig';
 import { transactionsOfSyncedDeposit } from '../utils/scalableDeposit';
 import { useScalableSavingsPlans } from '../hooks/useScalableSavingsPlans';
 import { calculatePacRebalancing } from '../utils/savingsPlansRebalance';
+import { withoutAccountTransfers } from '../utils/accountTransfers';
 import { calculatePosition } from '../utils/portfolioAggregator';
 import { contentColumn } from '../theme/layout';
 
@@ -101,7 +102,7 @@ export default function PacCalculatorScreen() {
   const { config: scalableConfig } = useScalableConfig(userId);
   // Il ribilanciamento riguarda il deposito sincronizzato, non quelli precedenti
   const transactions = useMemo(
-    () => transactionsOfSyncedDeposit(storedTransactions, scalableConfig?.syncedPortfolioId),
+    () => withoutAccountTransfers(transactionsOfSyncedDeposit(storedTransactions, scalableConfig?.syncedPortfolioId)),
     [storedTransactions, scalableConfig?.syncedPortfolioId]
   );
   const { plans: scalablePlans, totalMonthlyAmount: scalableTotalMonthly } = useScalableSavingsPlans(userId);

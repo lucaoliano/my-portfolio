@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { RefreshCw, AlertCircle, Info } from '../components/icons';
@@ -13,8 +13,10 @@ import { useTransactions } from '../hooks/useTransactions';
 import { useAssetCategories } from '../hooks/useAssetCategories';
 import { useScalableConfig } from '../hooks/useScalableConfig';
 import { useScalableTaxReport } from '../hooks/useScalableTaxReport';
+import { useUserSettings } from '../hooks/useUserSettings';
+import { generateTaxOptimizationTips } from '../utils/taxLossTracker';
 import { formatDate, formatNumber, formatQuantity, formatSignedCurrency } from '../utils/formatters';
-import { BrokerTaxReport, RealizedTrade, TaxLossBucket } from '../types';
+import { RealizedTrade, TaxLossBucket } from '../types';
 import { contentColumn } from '../theme/layout';
 
 type ActiveTab = 'years' | 'sales' | 'rules';
@@ -49,23 +51,30 @@ export default function TaxReportScreen() {
   const { colors } = useAppTheme();
   const styles = getStyles(colors);
   const [activeTab, setActiveTab] = useState<ActiveTab>('years');
-  const [brokerId, setBrokerId] = useState<BrokerTaxReport['brokerId'] | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const userId = auth.currentUser?.uid;
   const { transactions, loading: transactionsLoading } = useTransactions(userId);
   const { assetMeta } = useAssetCategories(userId);
   const { config: scalableConfig } = useScalableConfig(userId);
   const isScalableConnected = !!scalableConfig?.enabled && scalableConfig?.status === 'connected';
-  const { brokers, officialScalable, tips, loading, refreshing, refreshError, refreshTaxReport } =
-    useScalableTaxReport(userId, transactions, { transactionsLoading, assetMeta });
+  const { settings } = useUserSettings(userId);
+  const portfolioNames = useMemo(
+    () => Object.fromEntries((settings?.portfolios ?? []).map(p => [p.id, p.name])),
+    [settings?.portfolios]
+  );
+  const { brokers, officialScalable, loading, refreshing, refreshError, refreshTaxReport } =
+    useScalableTaxReport(userId, transactions, { transactionsLoading, assetMeta, portfolioNames });
 
   const currentYear = new Date().getFullYear();
   // Di partenza l'intermediario che ha vendite: un zainetto vuoto non è la prima cosa da mostrare
-  const selected = brokers.find(b => b.brokerId === brokerId)
+  const selected = brokers.find(b => b.id === selectedId)
     ?? brokers.find(b => b.report.realizedTrades.length > 0 || (b.report.excludedTrades?.length ?? 0) > 0)
     ?? brokers[0]
     ?? null;
   const report = selected?.report ?? null;
+  const tips = generateTaxOptimizationTips(report);
+  const splitByPortfolio = brokers.filter(b => b.brokerId === 'manual').length > 1;
 
   const header = (
     <ScreenHeader
@@ -129,22 +138,29 @@ export default function TaxReportScreen() {
             {brokers.length > 1 && (
               <View style={styles.segmented} accessibilityRole="tablist" aria-label="Intermediario">
                 {brokers.map(b => {
-                  const isSelected = b.brokerId === selected?.brokerId;
+                  const isSelected = b.id === selected?.id;
                   return (
                     <TouchableOpacity
-                      key={b.brokerId}
+                      key={b.id}
                       style={[styles.segment, isSelected && styles.segmentActive]}
-                      onPress={() => setBrokerId(b.brokerId)}
+                      onPress={() => setSelectedId(b.id)}
                       accessibilityRole="tab"
                       aria-selected={isSelected}
+                      accessibilityLabel={b.label}
                     >
                       <Text style={[styles.segmentText, isSelected && styles.segmentTextActive]} numberOfLines={1}>
-                        {b.brokerId === 'scalable' ? 'Scalable' : 'Inserite a mano'}
+                        {b.shortLabel}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
+            )}
+
+            {splitByPortfolio && (
+              <Text style={[styles.muted, { marginBottom: 12 }]}>
+                Le transazioni inserite a mano sono divise per portafoglio. Se due portafogli sono della stessa persona presso lo stesso broker, i loro zainetti vanno sommati.
+              </Text>
             )}
 
             {/* La risposta: quanto ho a disposizione */}

@@ -15,15 +15,12 @@ import { usePeriodSeries } from '../hooks/usePeriodSeries';
 import { formatDate, formatNumber } from '../utils/formatters';
 import { makePriceAt, nowEurByPriceKey } from '../utils/periodPerformance';
 import { CASH_FLAT_TAX, CASH_THRESHOLD, WEALTH_TAX_RATE, WealthTaxEstimate, WealthTaxRegime, estimateWealthTax } from '../utils/wealthTax';
+import { splitByTaxAccount } from '../utils/taxLossTracker';
 import { Transaction } from '../types';
 import { contentColumn } from '../theme/layout';
 
-type BrokerId = 'scalable' | 'manual';
-const BROKERS: { id: BrokerId; label: string }[] = [
-  { id: 'scalable', label: 'Scalable Capital' },
-  { id: 'manual', label: 'Transazioni inserite a mano' },
-];
-const brokerOf = (t: Transaction): BrokerId => (t.source === 'scalable_mcp' ? 'scalable' : 'manual');
+/** Tipo di broker per conto fiscale ('scalable', 'manual:{portafoglio}'); 'manual' è la scelta unica di prima */
+type Regimes = Partial<Record<string, WealthTaxRegime>>;
 
 const REGIMES: { key: WealthTaxRegime; label: string }[] = [
   { key: 'bollo', label: 'Broker italiano' },
@@ -45,21 +42,22 @@ export default function WealthTaxScreen() {
   const [year, setYear] = useState(currentYear);
   const isCurrentYear = year === currentYear;
 
-  const { transactions, aggregation, scalableCash, hasScalableData, isInitialLoading } = usePortfolioOverview(userId, undefined, { allDeposits: true });
+  const { transactions, portfolios, aggregation, scalableCash, hasScalableData, isInitialLoading } = usePortfolioOverview(userId, undefined, { allDeposits: true });
   const nowEurByKey = useMemo(() => nowEurByPriceKey(aggregation.globalAssets, transactions), [aggregation.globalAssets, transactions]);
   // L'anno scorso si valuta al 31/12: servono le chiusure storiche, scaricate solo se lo si apre
   const { series, loading: seriesLoading, error: seriesError } = usePeriodSeries(transactions, !isCurrentYear);
 
   // Tipo di broker scelto dall'utente. Scalable opera in Italia come sostituto d'imposta: di partenza "italiano"
-  const [regimes, setRegimes] = useState<Partial<Record<BrokerId, WealthTaxRegime>>>({});
+  const [regimes, setRegimes] = useState<Regimes>({});
   useEffect(() => {
     if (!userId) return;
     return onSnapshot(doc(db, 'portfolios', userId, 'settings', 'wealth_tax'), snap => {
-      setRegimes((snap.data()?.regimes as Partial<Record<BrokerId, WealthTaxRegime>>) ?? {});
+      setRegimes((snap.data()?.regimes as Regimes) ?? {});
     }, err => console.warn('Preferenze bollo non disponibili:', err));
   }, [userId]);
-  const regimeOf = (id: BrokerId): WealthTaxRegime | null => regimes[id] ?? (id === 'scalable' ? 'bollo' : null);
-  const changeRegime = (id: BrokerId, regime: WealthTaxRegime) => {
+  const regimeOf = (id: string): WealthTaxRegime | null =>
+    regimes[id] ?? (id === 'scalable' ? 'bollo' : regimes.manual ?? null);
+  const changeRegime = (id: string, regime: WealthTaxRegime) => {
     setRegimes(prev => ({ ...prev, [id]: regime }));
     if (userId) {
       setDoc(doc(db, 'portfolios', userId, 'settings', 'wealth_tax'), { regimes: { [id]: regime } }, { merge: true })
@@ -74,16 +72,21 @@ export default function WealthTaxScreen() {
       if (isCurrentYear) return nowEur;
       return makePriceAt(txs, series!, key, nowEur)(`${year}-12-31`);
     };
-    return BROKERS
-      .map(b => {
-        const txs = transactions.filter(t => brokerOf(t) === b.id && t.date.slice(0, 10) <= `${year}-12-31`);
-        // Del saldo di liquidità conosciamo solo quello di oggi
-        const cash = b.id === 'scalable' && hasScalableData && isCurrentYear ? scalableCash : null;
-        if (txs.length === 0 && !cash) return null;
-        return { ...b, estimate: estimateWealthTax(txs, year, priceAt, cash) };
-      })
-      .filter((b): b is { id: BrokerId; label: string; estimate: WealthTaxEstimate } => b !== null && (b.estimate.lines.length > 0 || b.estimate.cash !== null || b.estimate.missing.length > 0));
-  }, [isCurrentYear, series, nowEurByKey, transactions, year, hasScalableData, scalableCash]);
+    // Del saldo di liquidità conosciamo solo quello di oggi
+    const cash = hasScalableData && isCurrentYear && scalableCash ? scalableCash : null;
+    const names = Object.fromEntries(portfolios.map(p => [p.id, p.name]));
+    const accounts: { id: string; label: string; transactions: Transaction[] }[] =
+      splitByTaxAccount(transactions.filter(t => t.date.slice(0, 10) <= `${year}-12-31`), names);
+    // Conto Scalable con sola liquidità
+    if (cash !== null && !accounts.some(a => a.id === 'scalable')) {
+      accounts.unshift({ id: 'scalable', label: 'Scalable Capital', transactions: [] });
+    }
+    return accounts
+      .map(({ id, label, transactions: txs }): { id: string; label: string; estimate: WealthTaxEstimate } => ({
+        id, label, estimate: estimateWealthTax(txs, year, priceAt, id === 'scalable' ? cash : null),
+      }))
+      .filter(b => (b.estimate.lines.length > 0 || b.estimate.cash !== null || b.estimate.missing.length > 0));
+  }, [isCurrentYear, series, nowEurByKey, transactions, portfolios, year, hasScalableData, scalableCash]);
 
   const header = <ScreenHeader title="Bollo e IVAFE" />;
 

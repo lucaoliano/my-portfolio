@@ -4,6 +4,7 @@ import { onCall, HttpsError, CallableRequest } from "firebase-functions/v2/https
 import { setGlobalOptions } from "firebase-functions/v2";
 import YahooFinance from "yahoo-finance2";
 import { assertAuthorizedRequest, enforceRateLimit } from "./authGuard.js";
+import { penceToPounds } from "./currency.js";
 
 if (!getApps().length) {
   initializeApp();
@@ -324,7 +325,8 @@ export const getQuotes = onCall(async (request: CallableRequest<{ symbols?: stri
           }
         }
 
-        for (const q of quotesArray) {
+        for (const rawQuote of quotesArray) {
+          const q = rawQuote && penceToPounds(rawQuote);
           if (q && q.symbol && typeof q.regularMarketPrice === "number") {
             const originals = yahooToOriginals.get(q.symbol) || [q.symbol];
             for (const orig of originals) {
@@ -524,6 +526,7 @@ async function resolveSymbolToIsinMap(
   return symbolToIsin;
 }
 // Borse in euro preferite per abbinare l'ISIN a una quotazione Yahoo con la stessa valuta di Scalable
+const UNRESOLVED_ISIN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const EUR_EXCHANGES = ["GER", "FRA", "AMS", "MIL", "PAR", "BRU", "MCE", "LIS", "VIE"];
 
 /**
@@ -535,7 +538,10 @@ async function resolveYahooSymbol(isin: string): Promise<string | null> {
   const cacheRef = db.doc(`yahoo_symbols/${isin}`);
   const cached = await cacheRef.get();
   if (cached.exists) {
-    return (cached.data()?.symbol as string | null) ?? null;
+    const symbol = (cached.data()?.symbol as string | null) ?? null;
+    const age = Date.now() - Date.parse(String(cached.data()?.resolvedAt || ""));
+    // Un ISIN non trovato si ricerca dopo una settimana: Yahoo può aggiungerlo più tardi
+    if (symbol || age < UNRESOLVED_ISIN_TTL_MS) return symbol;
   }
   try {
     const res = await yf.search(isin, { quotesCount: 10, newsCount: 0 });

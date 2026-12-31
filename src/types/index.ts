@@ -423,8 +423,12 @@ export interface ScalableTaxReport {
 
 /** Zainetto di un intermediario: nel regime amministrato le minusvalenze restano presso chi le ha generate */
 export interface BrokerTaxReport {
+  /** 'scalable' oppure 'manual:{portafoglio}' */
+  id: string;
   brokerId: 'scalable' | 'manual';
   label: string;
+  /** Nome breve per il selettore */
+  shortLabel: string;
   report: ScalableTaxReport;
 }
 

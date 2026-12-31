@@ -32,7 +32,7 @@ interface AssetCardProps {
   weightPercent?: number | null;
   /** Unico dato di rendimento mostrato nella riga, scelto in alto nella panoramica */
   metric?: 'total' | 'daily' | 'annual' | 'period';
-  /** Rendimento nel periodo scelto (metric = 'period'): guadagno in euro e TWR; null = non calcolabile */
+  /** Rendimento nel periodo scelto (metric = 'period'): guadagno in euro e percentuale sul capitale; null = non calcolabile */
   periodGain?: number | null;
   periodPercent?: number | null;
   periodLabel?: string;
@@ -110,6 +110,9 @@ export const AssetCard: React.FC<AssetCardProps> = ({
       ? `rendimento totale ${formatSignedCurrency(changeAbsolute, currencySymbol)}, ${changeSign}${formatNumber(changePercent)}%`
       : 'prezzo non disponibile, valutato al costo',
     hasAnnualized ? `annuo ${formatNumber(annualizedReturn)}%${isAnnualizedExtrapolated ? ' stimato' : ''}` : null,
+    metric === 'period' && periodGain != null && periodPercent != null
+      ? `${periodLabel} ${formatSignedCurrency(periodGain)}, ${periodPercent >= 0 ? '+' : ''}${formatNumber(periodPercent)}% ponderato per il tempo`
+      : null,
     hasDailyData ? `oggi ${dailyChangeSign}${formatNumber(dailyChangePercent)}%` : null,
   ];
 

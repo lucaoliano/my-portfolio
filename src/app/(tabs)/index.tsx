@@ -10,7 +10,7 @@ import { Search, ChevronRight, ChevronDown, PieChart as PieChartIcon, Coins, Bel
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { useAppTheme } from '../../theme/ThemeContext';
-import { formatNumber, formatSignedCurrency, formatWhen as formatDayTime, whenWithPreposition } from '../../utils/formatters';
+import { formatDate, formatNumber, formatSignedCurrency, formatWhen as formatDayTime, whenWithPreposition } from '../../utils/formatters';
 import { AssetCard } from '../../components/AssetCard';
 import { MetricChip } from '../../components/MetricChip';
 import { PieChartComponent } from '../../components/PieChartComponent';
@@ -37,6 +37,8 @@ import { SyncBanner } from '../../components/dashboard/SyncBanner';
 import { useScalableSync } from '../../hooks/useScalableSync';
 import { useWideLayout } from '../../hooks/useWideLayout';
 import { dashboardColumn } from '../../theme/layout';
+import { calculatePosition } from '../../utils/portfolioAggregator';
+import { realizedForHistory } from '../../utils/realizedGains';
 import { PERIODS, ScalablePeriodKey, PeriodResult, computePeriodPerformance, nowEurByPriceKey, periodStart } from '../../utils/periodPerformance';
 
 // Oltre questa distanza di scroll il bilancio esce dallo schermo e il titolo della barra lo riprende
@@ -50,6 +52,9 @@ const NO_QUOTES: Record<string, YahooQuote> = {};
 
 const TIMEFRAMES: TimeframeKey[] = ['1G', '1S', '1M', 'YTD', '1A', 'MAX'];
 const isScalablePeriodKey = (m: string): m is ScalablePeriodKey => PERIODS.some(p => p.key === m);
+
+/** Una scheda = un titolo di un portafoglio in un gruppo: lo stesso titolo può stare in due portafogli */
+const cardKey = (group: string, symbol: string, portfolioId?: string) => `${group}|${symbol}|${portfolioId || 'default'}`;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -86,6 +91,7 @@ export const PortfolioScreen = () => {
 
   const {
     allTransactions,
+    depositTransactions,
     transactions,
     settings,
     portfolios,
@@ -148,9 +154,13 @@ export const PortfolioScreen = () => {
   const nowEurByKey = useMemo(() => nowEurByPriceKey(aggregation.globalAssets, transactions), [aggregation.globalAssets, transactions]);
   // L'ultimo punto del grafico è lo stesso numero mostrato in alto, anche con prezzi non freschi
   // (solo il salvataggio nello storico aspetta prezzi aggiornati)
+  const realized = useMemo(() => realizedForHistory(transactions, quotesState.fxRates, depositTransactions), [transactions, quotesState.fxRates, depositTransactions]);
+  // Tutto venduto: il valore è zero ma il guadagno incassato resta
+  const allSold = transactions.length > 0 && realized.total.soldCost > 0
+    && allAssets.length === 0 && aggregation.fxMissingSymbols.length === 0;
   const trendLive = useMemo(
-    () => (isInitialLoading || effectiveTotalValue <= 0 ? null : { invested: effectiveTotalValue, costBasis: aggregation.globalInvested }),
-    [isInitialLoading, effectiveTotalValue, aggregation.globalInvested]
+    () => (isInitialLoading || (effectiveTotalValue <= 0 && !allSold) ? null : { invested: effectiveTotalValue, costBasis: aggregation.globalInvested }),
+    [isInitialLoading, effectiveTotalValue, allSold, aggregation.globalInvested]
   );
   // Anche la ricostruzione dei giorni passati scrive nello storico: aspetta prezzi aggiornati
   const historyPoints = usePortfolioHistory(userId, historySnapshot, transactions, provisionalData ? NO_PRICES : nowEurByKey, {
@@ -162,7 +172,7 @@ export const PortfolioScreen = () => {
   // I gruppi con gli stessi titoli di un altro partono chiusi: si aprono solo se l'utente lo chiede
   const [expandedDuplicates, setExpandedDuplicates] = useState<Set<string>>(new Set());
   const [selectedTimeframe, setSelectedTimeframe] = useState<TimeframeKey>('1G');
-  // Rendimento per periodo (TWR): i prezzi storici si scaricano solo quando si sceglie un periodo diverso da 1G
+  // Rendimento per periodo (TWR nell'intestazione, sul capitale su gruppi e titoli): i prezzi storici si scaricano solo quando si sceglie un periodo diverso da 1G
   const activePeriod = isScalablePeriodKey(selectedTimeframe) ? PERIODS.find(p => p.key === selectedTimeframe)! : null;
   const firstTxDate = useMemo(
     () => (transactions.length > 0 ? transactions.map(t => t.date.slice(0, 10)).sort()[0] : null),
@@ -179,15 +189,23 @@ export const PortfolioScreen = () => {
     const run = (txs: typeof transactions) => computePeriodPerformance(txs, periodSeries, nowEurByKey, start);
     const groups: Record<string, PeriodResult | null> = {};
     const assets: Record<string, PeriodResult | null> = {};
-    const byGroup: Record<string, typeof transactions> = {};
-    const bySymbol: Record<string, typeof transactions> = {};
+    const openByGroup: Record<string, typeof transactions> = {};
+    const soldByGroup: Record<string, number> = {};
+    const byCard: Record<string, typeof transactions> = {};
     transactions.forEach(tx => {
-      (tx.groups || (tx.group ? [tx.group] : ['Generale'])).forEach(g => { (byGroup[g] ||= []).push(tx); });
-      (bySymbol[tx.symbol] ||= []).push(tx);
+      (tx.groups || (tx.group ? [tx.group] : ['Generale'])).forEach(g => {
+        (byCard[cardKey(g, tx.symbol, tx.portfolioId)] ||= []).push(tx);
+      });
     });
-    Object.entries(byGroup).forEach(([g, txs]) => { groups[g] = run(txs); });
-    Object.entries(bySymbol).forEach(([sym, txs]) => { assets[sym] = run(txs); });
-    return { portfolio: run(transactions), groups, assets };
+    Object.entries(byCard).forEach(([key, txs]) => {
+      assets[key] = run(txs);
+      const g = key.split('|').slice(0, -2).join('|');
+      // Il gruppo riassume i titoli elencati: quelli venduti del tutto restano solo nel rendimento totale
+      if (calculatePosition(txs).totalQuantity > 0) (openByGroup[g] ||= []).push(...txs);
+      else if (assets[key]) soldByGroup[g] = (soldByGroup[g] ?? 0) + 1;
+    });
+    Object.entries(openByGroup).forEach(([g, txs]) => { groups[g] = run(txs); });
+    return { portfolio: run(transactions), groups, assets, soldByGroup };
   }, [activePeriod, periodSeries, nowEurByKey, transactions, firstTxDate]);
   const [compositionGroup, setCompositionGroup] = useState<GroupedPortfolio | null>(null);
   const [showCompactTitle, setShowCompactTitle] = useState(false);
@@ -317,10 +335,11 @@ export const PortfolioScreen = () => {
   } = aggregation;
 
   const globalTotalValue = effectiveTotalValue;
-  const globalPL = nativeOneDay ? (effectiveTotalValue - globalInvested) : aggregation.globalPL;
-  const globalPLPercent = nativeOneDay
-    ? (globalInvested > 0 ? (globalPL / globalInvested) * 100 : 0)
-    : aggregation.globalPLPercent;
+  // Guadagno totale: quote ancora in portafoglio più vendite, sul costo di tutto ciò che è stato comprato
+  const realizedGain = realized.total.realized;
+  const globalPL = effectiveTotalValue - globalInvested + realizedGain;
+  const totalCost = globalInvested + realized.total.soldCost;
+  const globalPLPercent = totalCost > 0 ? (globalPL / totalCost) * 100 : 0;
   const globalDailyChange = nativeOneDay ? nativeOneDay.dailyChange : aggregation.globalDailyChange;
   const globalDailyChangePercent = nativeOneDay ? nativeOneDay.dailyChangePercent : aggregation.globalDailyChangePercent;
   const globalDailyCoverage = nativeOneDay
@@ -521,15 +540,17 @@ export const PortfolioScreen = () => {
         return <Text style={styles.metricMissing}>{periodError ? `${activePeriod.label} n/d` : '…'}</Text>;
       }
       const r = periodResults.groups[group.groupName];
-      if (!r || r.percent === null) return <Text style={styles.metricMissing}>{activePeriod.label} n/d</Text>;
+      const sold = periodResults.soldByGroup[group.groupName] ?? 0;
+      if (!r || r.percentOnCapital === null) return <Text style={styles.metricMissing}>{activePeriod.label} n/d</Text>;
       return (
         <>
           <MetricChip value={r.gain} style={{ alignSelf: 'flex-start' }}>
-            {activePeriod.label} {formatSignedCurrency(r.gain)} ({signedPercent(r.percent)})
+            {activePeriod.label} {formatSignedCurrency(r.gain)} ({signedPercent(r.percentOnCapital)})
           </MetricChip>
           {r.coverage.withData < r.coverage.total && (
             <Text style={styles.footnote}>su {r.coverage.withData} di {r.coverage.total} titoli</Text>
           )}
+          {sold > 0 && <Text style={styles.footnote}>{plural(sold, 'titolo venduto escluso', 'titoli venduti esclusi')}</Text>}
         </>
       );
     }
@@ -557,7 +578,10 @@ export const PortfolioScreen = () => {
 
   // Riga del periodo sotto il rendimento totale: risponde a "come è andata nell'ultimo mese?" come in Scalable
   const periodLine = activePeriod ? (() => {
-    const label = activePeriod.spoken.charAt(0).toUpperCase() + activePeriod.spoken.slice(1);
+    // Portafoglio nato dentro il periodo scelto: il confronto parte dal primo acquisto, e va detto
+    const startsInPeriod = !!firstTxDate && firstTxDate > periodStart(activePeriod.key, new Date(), firstTxDate);
+    const spoken = activePeriod.spoken.charAt(0).toUpperCase() + activePeriod.spoken.slice(1);
+    const label = startsInPeriod && activePeriod.key !== 'MAX' ? `${spoken} (primo acquisto ${formatDate(firstTxDate!)})` : spoken;
     const r = periodResults?.portfolio;
     const scalableTfMap: Record<ScalablePeriodKey, string> = {
       '1S': 'ONE_WEEK',
@@ -574,21 +598,25 @@ export const PortfolioScreen = () => {
     const hasNativeGain = Number.isFinite(nativeGain);
     const displayGain = hasNativeGain ? nativeGain : (r?.gain ?? 0);
     const displayPercent = r?.percent ?? null;
+    // Stesso importo del rendimento totale qui sopra: ripeterlo con un'altra percentuale confonde
+    const repeatsTotal = startsInPeriod && displayPercent !== null
+      && formatSignedCurrency(displayGain) === formatSignedCurrency(globalPL);
 
     const seriesSources = periodSeries
       ? Object.values(periodSeries).map(s => s.source).filter((s): s is 'scalable' | 'yahoo' => Boolean(s))
       : [];
     const hasScalableSeries = seriesSources.includes('scalable');
     const hasYahooSeries = seriesSources.includes('yahoo');
+    const twrNote = 'TWR: rendimento ponderato per il tempo, non dipende da quando versi.';
     const sourceFootnote = hasNativeGain
       ? (displayPercent !== null
-        ? 'Guadagno ufficiale del deposito Scalable. Percentuale ponderata per il tempo.'
+        ? `Guadagno ufficiale del deposito Scalable. ${twrNote}`
         : 'Guadagno ufficiale del deposito Scalable.')
       : hasScalableSeries && !hasYahooSeries
-        ? 'Rendimento ponderato per il tempo: acquisti e vendite non lo alterano. Prezzi storici Scalable.'
+        ? `${twrNote} Prezzi storici Scalable.`
         : hasScalableSeries && hasYahooSeries
-          ? 'Rendimento ponderato per il tempo: acquisti e vendite non lo alterano. Prezzi storici Scalable (Yahoo dove assenti).'
-          : 'Rendimento ponderato per il tempo: acquisti e vendite non lo alterano. Prezzi storici Yahoo Finance.';
+          ? `${twrNote} Prezzi storici Scalable (Yahoo dove assenti).`
+          : `${twrNote} Prezzi storici Yahoo Finance.`;
 
     return (
       <View style={{ marginTop: 4 }}>
@@ -601,11 +629,12 @@ export const PortfolioScreen = () => {
           ) : (
             <>
               <Text style={{ color: displayGain >= 0 ? colors.positive : colors.negative }}>
-                {formatSignedCurrency(displayGain)}
-                {displayPercent !== null ? ` (${signedPercent(displayPercent)})` : ''}
+                {repeatsTotal
+                  ? `${signedPercent(displayPercent!)} TWR`
+                  : `${formatSignedCurrency(displayGain)}${displayPercent !== null ? ` (${signedPercent(displayPercent)} TWR)` : ''}`}
               </Text>
-              {!hasNativeGain && r && r.coverage.withData < r.coverage.total && (
-                <Text style={styles.metricSeparator}> su {r.coverage.withData} di {r.coverage.total} titoli</Text>
+              {r && displayPercent !== null && r.coverage.withData < r.coverage.total && (
+                <Text style={styles.metricSeparator}>{hasNativeGain ? ' TWR' : ''} su {r.coverage.withData} di {r.coverage.total} titoli</Text>
               )}
             </>
           )}
@@ -680,11 +709,19 @@ export const PortfolioScreen = () => {
         <View style={styles.headerMetrics}>
           <Text
             style={[styles.heroReturn, { color: globalPL >= 0 ? colors.positive : colors.negative }]}
-            accessibilityLabel={`Rendimento totale ${formatSignedCurrency(globalPL)}, ${signedPercent(globalPLPercent)}`}
+            accessibilityLabel={`Rendimento totale ${formatSignedCurrency(globalPL)}, ${signedPercent(globalPLPercent)} sul capitale investito`}
           >
             {formatSignedCurrency(globalPL)} ({signedPercent(globalPLPercent)})
-            <Text style={styles.heroReturnLabel}> in totale</Text>
+            <Text style={styles.heroReturnLabel}> sul capitale investito</Text>
           </Text>
+          {(Math.abs(realizedGain) >= 0.005 || realized.total.excludedSales > 0) && (
+            <Text style={styles.footnote}>
+              {Math.abs(realizedGain) >= 0.005 ? `Di cui ${formatSignedCurrency(realizedGain)} già incassati con le vendite` : ''}
+              {realized.total.excludedSales > 0
+                ? `${Math.abs(realizedGain) >= 0.005 ? ' · ' : ''}${plural(realized.total.excludedSales, 'vendita esclusa', 'vendite escluse')}: cambio non disponibile`
+                : ''}
+            </Text>
+          )}
           {renderSecondaryMetrics({
             annualized: globalAnnualizedReturn,
             extrapolated: globalIsAnnualizedExtrapolated,
@@ -715,6 +752,8 @@ export const PortfolioScreen = () => {
             live={trendLive}
             range={selectedTimeframe}
             onChangeRange={changeTimeframe}
+            realizedAt={realized.at}
+            realizedNow={realizedGain}
             dailyChange={globalDailyChange}
             hasDailyData={globalDailyCoverage.withData > 0}
             dailyLabel={dailyLabel}
@@ -1118,7 +1157,9 @@ export const PortfolioScreen = () => {
                   </Pressable>
                 </View>
 
-                {!isCollapsed && group.assets.map((asset, index) => (
+                {!isCollapsed && group.assets.map((asset, index) => {
+                  const cardPeriod = periodResults?.assets[cardKey(group.groupName, asset.symbol, asset.portfolioId)];
+                  return (
                   <AssetCard
                     key={asset.symbol + (asset.portfolioId || '') + index}
                     symbol={asset.symbol}
@@ -1136,8 +1177,8 @@ export const PortfolioScreen = () => {
                     isAnnualizedExtrapolated={asset.isAnnualizedExtrapolated}
                     metric={activePeriod ? 'period' : 'daily'}
                     periodLabel={activePeriod?.label}
-                    periodGain={!activePeriod ? undefined : !periodResults ? (periodError ? null : undefined) : (periodResults.assets[asset.symbol]?.percent == null ? null : periodResults.assets[asset.symbol]!.gain)}
-                    periodPercent={periodResults?.assets[asset.symbol]?.percent ?? null}
+                    periodGain={!activePeriod ? undefined : !periodResults ? (periodError ? null : undefined) : (cardPeriod?.percentOnCapital == null ? null : cardPeriod.gain)}
+                    periodPercent={cardPeriod?.percentOnCapital ?? null}
                     dailyLabel={dailyLabel}
                     dailyEstimated={asset.dailyChangeEstimated}
                     hasPrice={asset.hasPrice}
@@ -1163,7 +1204,8 @@ export const PortfolioScreen = () => {
                       }
                     })}
                   />
-                ))}
+                  );
+                })}
               </View>
             );
           }}

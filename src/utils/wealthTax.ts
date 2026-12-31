@@ -1,5 +1,6 @@
 import { Transaction } from '../types';
 import { priceKey } from './historyBackfill';
+import { sortForPosition } from './portfolioAggregator';
 
 /**
  * Imposta di bollo sui prodotti finanziari (intermediario italiano) e IVAFE (attività detenute all'estero):
@@ -64,7 +65,8 @@ export function estimateWealthTax(
   const missing: string[] = [];
 
   byKey.forEach((all, key) => {
-    const txs = [...all].sort((a, b) => a.date.localeCompare(b.date));
+    // Nello stesso giorno prima gli acquisti: una vendita letta per prima farebbe sparire il possesso
+    const txs = sortForPosition(all);
     const name = txs.find(t => t.name)?.name || txs[0].symbol;
     let qty = 0;
     let openedOn: string | null = null;
