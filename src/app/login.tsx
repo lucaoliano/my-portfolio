@@ -9,7 +9,7 @@ import { radii, continuousCurve } from '../theme/radius';
 import { Button } from '../components/ui/Button';
 import { ThemedText } from '../components/ui/ThemedText';
 import { auth } from '../config/firebase';
-import { GoogleAuthProvider, getRedirectResult, signInWithPopup, signInWithRedirect } from 'firebase/auth';
+import { GoogleAuthProvider, browserPopupRedirectResolver, getRedirectResult, signInWithPopup, signInWithRedirect } from 'firebase/auth';
 
 const errorCode = (error: unknown): string | undefined =>
   error && typeof error === 'object' ? (error as { code?: string }).code : undefined;
@@ -46,7 +46,7 @@ export const LoginScreen = () => {
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     let cancelled = false;
-    getRedirectResult(auth).catch((err: unknown) => {
+    getRedirectResult(auth, browserPopupRedirectResolver).catch((err: unknown) => {
       if (cancelled || isPopupCancellationError(err)) return;
       console.warn('Errore login (redirect):', err);
       setError(loginErrorMessage(err));
@@ -59,14 +59,14 @@ export const LoginScreen = () => {
     setLoading(true);
     setError(null);
     try {
-      await signInWithPopup(auth, createProvider());
+      await signInWithPopup(auth, createProvider(), browserPopupRedirectResolver);
     } catch (err: unknown) {
       if (isPopupCancellationError(err)) {
         return;
       }
       if (errorCode(err) === 'auth/popup-blocked') {
         try {
-          await signInWithRedirect(auth, createProvider());
+          await signInWithRedirect(auth, createProvider(), browserPopupRedirectResolver);
           return;
         } catch (redirectErr: unknown) {
           console.warn('Errore login (redirect):', redirectErr);

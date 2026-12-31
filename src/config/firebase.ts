@@ -63,11 +63,22 @@ export const db = createFirestore();
 // Initialize Cloud Functions
 export const functions = getFunctions(app, 'us-central1');
 
+// Accesso già fatto in passato: Firebase salva l'utente in localStorage con questo prefisso
+const hasStoredUser = (): boolean => {
+  try {
+    return Object.keys(window.localStorage).some(key => key.startsWith('firebase:authUser:'));
+  } catch {
+    return false;
+  }
+};
+
 let authInstance: Auth;
 if (Platform.OS === 'web' && typeof window !== 'undefined') {
   authInstance = initializeAuth(app, {
     persistence: browserLocalPersistence,
-    popupRedirectResolver: browserPopupRedirectResolver
+    // Su iPhone questo componente si scarica da Google prima di sapere chi è l'utente, e l'app aspetta.
+    // Serve solo per accedere: al login deve essere già pronto, altrimenti iOS blocca il popup.
+    popupRedirectResolver: hasStoredUser() ? undefined : browserPopupRedirectResolver,
   });
 } else if (Platform.OS !== 'web') {
   authInstance = initializeAuth(app, {

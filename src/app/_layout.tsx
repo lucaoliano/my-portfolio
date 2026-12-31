@@ -11,51 +11,18 @@ import { spacing } from '../theme/spacing';
 import { radii, continuousCurve } from '../theme/radius';
 import { Button } from '../components/ui/Button';
 import { ThemedText } from '../components/ui/ThemedText';
-import { auth, signOutAndClearData, db } from '../config/firebase';
-import { collection, doc, setDoc, addDoc, getDoc } from 'firebase/firestore';
+import { auth, signOutAndClearData } from '../config/firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { PortfolioSkeleton } from '../components/PortfolioSkeleton';
 import { UpdatePrompt } from '../components/UpdatePrompt';
 import { InstallPrompt } from '../components/InstallPrompt';
 import { useBiometrics } from '../hooks/useBiometrics';
 import { subscribeAppLockRequest } from '../utils/appLock';
-import * as taxLossTracker from '../utils/taxLossTracker';
-import * as wealthTax from '../utils/wealthTax';
-import * as savingsPlansRebalance from '../utils/savingsPlansRebalance';
-import * as periodPerformance from '../utils/periodPerformance';
-import * as priceAlerts from '../utils/priceAlerts';
-import * as xirr from '../utils/xirr';
-import * as portfolioHealthCheck from '../utils/portfolioHealthCheck';
-import * as priceHistory from '../utils/priceHistory';
-import * as historyBackfill from '../utils/historyBackfill';
-import * as portfolioManager from '../utils/portfolioManager';
-import * as pacCalculator from '../utils/pacCalculator';
-import * as cashInterest from '../utils/cashInterest';
-import * as formatters from '../utils/formatters';
-import * as webauthn from '../utils/webauthn';
-import * as scalableMcp from '../services/scalableMcp';
 
+// require nella condizione: un import finirebbe anche nella build pubblicata, dove questi moduli non servono
 if ((__DEV__ || process.env.EXPO_PUBLIC_E2E === 'true') && typeof window !== 'undefined') {
-  (window as unknown as { __FINANCE_UTILS__?: Record<string, unknown> }).__FINANCE_UTILS__ = {
-    auth,
-    db,
-    firestore: { collection, doc, setDoc, addDoc, getDoc },
-    taxLossTracker,
-    wealthTax,
-    savingsPlansRebalance,
-    periodPerformance,
-    priceAlerts,
-    xirr,
-    portfolioHealthCheck,
-    priceHistory,
-    historyBackfill,
-    portfolioManager,
-    pacCalculator,
-    cashInterest,
-    formatters,
-    webauthn,
-    scalableMcp,
-  };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('../utils/e2eBridge');
 }
 
 function InnerLayout() {
